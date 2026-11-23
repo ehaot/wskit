@@ -19,10 +19,11 @@ type Hooks struct {
 	// OnClose 在连接关闭后回调
 	OnClose func(*Conn)
 
-	// OnMessage 在收到客户端消息时回调
-	//
-	// int 为 websocket.TextMessage 或 websocket.BinaryMessage
-	OnMessage func(*Conn, int, []byte)
+	// OnMessage 在收到文本原始帧时回调
+	OnMessage func(*Conn, []byte)
+
+	// OnBinaryMessage 在收到二进制帧时回调
+	OnBinaryMessage func(*Conn, []byte)
 
 	// OnUnrouted 在消息包含 route 字段但路由未命中时回调
 	//
@@ -191,7 +192,7 @@ func WithNodeID(id string) Option {
 // 单机模式下无需调用
 //
 // 集群模式下注入基于 Redis / PostgreSQL 等的实现，用于跨进程共享连接位置信息
-func WithRegistry(r ConnRegistry) Option {
+func WithRegistry(r IConnRegistry) Option {
 	return func(h *Hub) {
 		if r != nil {
 			h.registry = r
@@ -204,7 +205,7 @@ func WithRegistry(r ConnRegistry) Option {
 // 单机模式下无需调用
 //
 // 集群模式下注入基于 Redis Pub/Sub / NATS 等的实现，用于跨节点转发消息
-func WithForwarder(f Forwarder) Option {
+func WithForwarder(f IForwarder) Option {
 	return func(h *Hub) {
 		if f != nil {
 			h.forwarder = f

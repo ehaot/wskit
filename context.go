@@ -2,7 +2,7 @@ package wskit
 
 import "encoding/json"
 
-// WebSocket 消息处理上下文
+// 路由消息的处理上下文
 type Context struct {
 	*Conn
 

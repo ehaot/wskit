@@ -1,0 +1,32 @@
+package wskit
+
+import (
+	"encoding/json"
+
+	"github.com/gorilla/websocket"
+)
+
+// Message 表示一条待发送的 WebSocket 消息
+type Message struct {
+	Type int    // websocket.TextMessage 或 websocket.BinaryMessage
+	Data []byte // 原始消息内容
+}
+
+// Text 构造一条文本消息
+func Text(s string) Message {
+	return Message{Type: websocket.TextMessage, Data: []byte(s)}
+}
+
+// Binary 构造一条二进制消息
+func Binary(b []byte) Message {
+	return Message{Type: websocket.BinaryMessage, Data: b}
+}
+
+// JSON 将 v 序列化为 JSON 文本消息
+func JSON(v any) (Message, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return Message{}, err
+	}
+	return Message{Type: websocket.TextMessage, Data: b}, nil
+}

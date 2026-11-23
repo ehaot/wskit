@@ -10,22 +10,21 @@ const shardCount = 32 // 连接池的分片数，取 2 的幂便于哈希取模
 // shard 连接池的一个分片，用独立读写锁降低并发争用
 type shard struct {
 	mu    sync.RWMutex
-	conns map[string]*Conn
+	conns map[string]*Conn // connID -> *Conn
 }
 
 // pool 本机 WebSocket 连接池
-//
-// 维护两份索引：
-//   - 按 ConnID 分片存储，用于按连接检索与广播遍历；
-//   - 按槽位 slot 存储，用于实现「同一用户同一槽位只保留一条连接」；
-//     单 tab 模式下 slot 即 ClientType，多 tab 模式下为 ClientType + TabID
 type pool struct {
+	// 按 ConnID 分片存储，用于按连接检索与广播遍历
 	shards [shardCount]*shard
 
-	userMu sync.RWMutex
+	userMu sync.RWMutex // byUser 读写锁
+
+	// 按槽位 slot 存储，用于实现「同一用户同一槽位只保留一条连接」
+	// 单 tab 模式下 slot 即 ClientType，多 tab 模式下为 ClientType + TabID
 	byUser map[string]map[string]*Conn // userID -> slot -> *Conn
 
-	n atomic.Int64
+	n atomic.Int64 // 连接池中连接数量
 }
 
 func newPool() *pool {
@@ -35,6 +34,134 @@ func newPool() *pool {
 	}
 	return p
 }
+
+// add 把连接放入连接池
+//
+// 已存在旧连接，则返回被顶替的旧连接，由调用方负责关闭它
+func (p *pool) add(c *Conn) (evicted *Conn) {
+	if c.UserID != "" {
+		p.userMu.Lock()
+		m := p.byUser[c.UserID]
+		if m == nil {
+			m = make(map[string]*Conn)
+			p.byUser[c.UserID] = m
+		}
+		if old := m[c.slot]; old != nil && old != c {
+			evicted = old
+		}
+		m[c.slot] = c
+		p.userMu.Unlock()
+	}
+
+	sh := p.shardFor(c.ConnID)
+	sh.mu.Lock()
+	if _, ext := sh.conns[c.ConnID]; !ext {
+		p.n.Add(1)
+	}
+	sh.conns[c.ConnID] = c
+	sh.mu.Unlock()
+
+	return evicted
+}
+
+// remove 从连接池中移出连接
+func (p *pool) remove(c *Conn) {
+	sh := p.shardFor(c.ConnID)
+	sh.mu.Lock()
+	if _, ok := sh.conns[c.ConnID]; ok {
+		delete(sh.conns, c.ConnID)
+		p.n.Add(-1)
+	}
+	sh.mu.Unlock()
+
+	if c.UserID == "" {
+		return
+	}
+	p.userMu.Lock()
+	if m, ok := p.byUser[c.UserID]; ok {
+		if cur, ok := m[c.slot]; ok && cur == c {
+			delete(m, c.slot)
+			if len(m) == 0 {
+				delete(p.byUser, c.UserID)
+			}
+		}
+	}
+	p.userMu.Unlock()
+}
+
+// get 根据 ConnID 获取连接
+// 未取到返回 nil
+func (p *pool) get(connID string) *Conn {
+	sh := p.shardFor(connID)
+	sh.mu.RLock()
+	if c, ok := sh.conns[connID]; ok {
+		return c
+	}
+	sh.mu.RUnlock()
+	return nil
+}
+
+// getByUser 返回某用户当前的所有连接
+func (p *pool) getByUser(userID string) []*Conn {
+	p.userMu.RLock()
+	m := p.byUser[userID]
+	out := make([]*Conn, 0, len(m))
+	for _, c := range m {
+		out = append(out, c)
+	}
+	p.userMu.RUnlock()
+	return out
+}
+
+// getByUserClient 返回某用户某客户端的全部连接（多 tab 时会有多条）
+func (p *pool) getByUserClient(userID, clientType string) []*Conn {
+	p.userMu.RLock()
+	m := p.byUser[userID]
+	out := make([]*Conn, 0, len(m))
+	for _, c := range m {
+		if c.ClientType == clientType {
+			out = append(out, c)
+		}
+	}
+	p.userMu.RUnlock()
+	return out
+}
+
+// getConnByUserClient 返回某用户某客户端的第一条连接
+//
+// 开启多 tab 时同一客户端可能有多条连接，此处返回第一条
+// 未找到时返回 nil
+func (p *pool) getConnByUserClient(userID, clientType string) *Conn {
+	out := p.getByUserClient(userID, clientType)
+	if len(out) > 0 {
+		return out[0]
+	}
+	return nil
+}
+
+// rangeAll 遍历全部连接
+//
+// fn 返回 false 会停止遍历
+func (p *pool) rangeAll(fn func(*Conn) bool) {
+	for _, sh := range p.shards {
+		// 为了不在持有锁的情况下回调业务代码，先对每个分片做快照再遍历
+		sh.mu.RLock()
+		snapshot := make([]*Conn, 0, len(sh.conns))
+		for _, c := range sh.conns {
+			snapshot = append(snapshot, c)
+		}
+		sh.mu.RUnlock()
+
+		for _, c := range snapshot {
+			if !fn(c) {
+				return
+			}
+		}
+	}
+}
+
+// size 返回当前连接数
+func (p *pool) size() int64 { return p.n.Load() }
 
 // shardFor 用哈希函数 FNV-1a 把 ConnID 映射到分片
 func (p *pool) shardFor(connID string) *shard {
@@ -49,13 +176,3 @@ func (p *pool) shardFor(connID string) *shard {
 	}
 	return p.shards[h%shardCount]
 }
-
-// add 把连接放入连接池
-//
-// 已存在旧连接，则返回被顶替的旧连接，由调用方负责关闭它
-func (p *pool) add(c *Conn) (old *Conn) {
-
-}
-
-// size 返回当前连接数
-func (p *pool) size() int64 { return p.n.Load() }
