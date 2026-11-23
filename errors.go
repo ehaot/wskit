@@ -22,8 +22,7 @@ const (
 	CloseCodeReplaced = 4000
 	// CloseCodeRemoved 连接被服务端通过 [Hub.Remove] 主动移除
 	CloseCodeRemoved = 4001
-	// CloseCodeRouteMismatch 集群注册表中的归属已被其他连接抢占或记录已过期，
-	// 本连接连续续期未命中达到阈值后被驱逐
+	// CloseCodeRouteMismatch 集群注册表中的归属已被其他连接抢占或记录已过期，本连接连续续期未命中达到阈值后被驱逐
 	CloseCodeRouteMismatch = 4002
 	// CloseCodeSlowConsumer 回调队列积压超过上限，服务端主动断开慢消费者
 	CloseCodeSlowConsumer = 4003

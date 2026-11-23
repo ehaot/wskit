@@ -35,7 +35,7 @@ type IConnRegistry interface {
 
 	// Renew 续期连接的注册信息（刷新 TTL）
 	//
-	// ok == false 且 err == nil 时该连接已不属于本连接（被新连接顶替，或条目已过期），即僵尸连接
+	// ok == false 且 err == nil 时该连接已不属于本连接（被新连接顶替，或条目已过期）
 	// 超过 renewMismatchEvictAfter 后驱逐连接
 	Renew(ctx context.Context, connID string, epoch int64) (ok bool, err error)
 

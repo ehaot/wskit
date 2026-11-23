@@ -123,17 +123,8 @@ func (h *Hub) Upgrade(w http.ResponseWriter, r *http.Request) error {
 		_ = evicted.CloseWithCode(CloseCodeReplaced, "replaced by a newer connection")
 	}
 
-	// 注册到集群连接注册表，获取被顶替的旧连接（可能在别的节点上）。
-	meta := ConnMeta{
-		ConnID:     c.ConnID,
-		UserID:     userID,
-		ClientType: clientType,
-		TabID:      c.TabID,
-		Slot:       c.slot,
-		NodeID:     h.nodeID,
-		Epoch:      c.epoch,
-	}
-	if evictedMeta, err := h.registry.Register(context.Background(), meta); err != nil {
+	// 注册到集群连接注册表，获取被顶替的旧连接
+	if evictedMeta, err := h.registry.Register(context.Background(), c.Meta()); err != nil {
 		h.logger().Error("wskit: registry register failed", "err", err, "connID", c.ConnID)
 	} else if evictedMeta != nil && evictedMeta.NodeID != h.nodeID && evictedMeta.ConnID != c.ConnID {
 		// 旧连接在另一台机器上——发 kick 让对方关闭它
@@ -280,12 +271,10 @@ func (h *Hub) handleForwarded(payload []byte) {
 
 	switch p.Kind {
 	case FwdKindKick: // 关闭本机上对应的僵尸连接
-		// kick：。
 		if c := h.pool.get(p.ConnID); c != nil {
 			h.logger().Info("wskit: kicking zombie connection", "connID", p.ConnID, "reason", p.Reason)
 			_ = c.CloseWithCode(CloseCodeReplaced, p.Reason)
 		}
-
 	case FwdKindMessage: // 向本地连接投递消息
 		m := Message{Type: p.MsgType, Data: p.Data}
 		if p.All {
@@ -299,13 +288,11 @@ func (h *Hub) handleForwarded(payload []byte) {
 			})
 			return
 		}
-
 		if p.ConnID != "" { // 单发
 			if c := h.pool.get(p.ConnID); c != nil {
 				_ = c.Send(m)
 			}
 		}
-
 		for _, id := range p.ConnIDs { // 批量转发
 			if c := h.pool.get(id); c != nil {
 				_ = c.Send(m)

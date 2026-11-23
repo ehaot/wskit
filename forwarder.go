@@ -14,10 +14,13 @@ const (
 type IForwarder interface {
 	// Publish 将消息发布到指定节点
 	Publish(ctx context.Context, targetNodeID string, payload []byte) error
+
 	// Broadcast 广播消息到所有节点
 	Broadcast(ctx context.Context, payload []byte) error
+
 	// Subscribe 订阅本节点的转发消息
 	Subscribe(ctx context.Context, nodeID string, handler func(payload []byte)) error
+
 	// Close 关闭转发器，释放订阅资源
 	Close() error
 }

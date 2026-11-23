@@ -188,7 +188,8 @@ func (c *Conn) writePump() {
 			if m.Type == websocket.CloseMessage {
 				return
 			}
-		case now := <-ticker.C: // 服务端心跳 channel
+		case now := <-ticker.C:
+			// 服务端心跳
 			if p := c.hub.cfg.pingPeriod; p > 0 && now.Sub(lastPing) >= p {
 				if err := c.ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(c.hub.cfg.writeDeadline)); err != nil {
 					c.hub.reportError(c, err)
@@ -196,10 +197,9 @@ func (c *Conn) writePump() {
 				}
 				lastPing = now
 			}
-
+			// 集群续期
 			if r := c.hub.cfg.renewInterval; now.Sub(lastRenew) >= r {
 				lastRenew = now
-				// 集群续期
 				ok, err := c.hub.registry.Renew(context.Background(), c.ConnID, c.epoch)
 				switch {
 				case err != nil: // 与注册表通信失败
