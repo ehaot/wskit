@@ -167,16 +167,11 @@ func (c *Conn) Meta() ConnMeta {
 
 // writePump 循环向连接(客户端)写出消息
 func (c *Conn) writePump() {
-	interval := c.hub.cfg.renewInterval
-	if p := c.hub.cfg.pingPeriod; p > 0 && p < interval {
-		interval = p
-	}
-	ticker := time.NewTicker(interval)
+	ticker := time.NewTicker(c.hub.cfg.pingPeriod)
 	defer ticker.Stop()
 
 	defer func() { _ = c.ws.Close() }()
 
-	var lastPing, lastRenew time.Time
 	for {
 		select {
 		case m := <-c.out: // 写消息的 channel
@@ -188,39 +183,35 @@ func (c *Conn) writePump() {
 			if m.Type == websocket.CloseMessage {
 				return
 			}
-		case now := <-ticker.C:
-			// 服务端心跳
-			if p := c.hub.cfg.pingPeriod; p > 0 && now.Sub(lastPing) >= p {
-				if err := c.ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(c.hub.cfg.writeDeadline)); err != nil {
-					c.hub.reportError(c, err)
+		case <-ticker.C:
+			// 集群续期
+			ok, err := c.hub.registry.Renew(context.Background(), c.ConnID, c.epoch)
+			switch {
+			case err != nil: // 与注册表通信失败，本次无法判定，既不清零计数也不驱逐，避免瞬时抖动导致误踢
+				c.hub.logger().Warn("wskit: registry renew failed, keep connection", "err", err, "connID", c.ConnID, "userID", c.UserID)
+			case ok: // 仍归本连接，清零连续未命中计数
+				c.renewMiss = 0
+			default:
+				c.renewMiss++
+				if n := c.hub.cfg.renewMismatchEvictAfter; n > 0 && c.renewMiss >= n {
+					c.hub.logger().Info("wskit: evict zombie connection after renew misses",
+						"connID", c.ConnID, "userID", c.UserID, "clientType", c.ClientType, "misses", c.renewMiss)
+
+					if !c.closed.CompareAndSwap(false, true) {
+						return // 已由其它路径发起关闭时无需重复写帧，直接退出
+					}
+					// 已被顶替或条目过期，累计未命中，达到阈值后按僵尸连接关闭
+					_ = c.ws.SetWriteDeadline(time.Now().Add(c.hub.cfg.writeDeadline))
+					_ = c.ws.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(CloseCodeRouteMismatch, "replaced by a newer connection"))
 					return
 				}
-				lastPing = now
 			}
-			// 集群续期
-			if r := c.hub.cfg.renewInterval; now.Sub(lastRenew) >= r {
-				lastRenew = now
-				ok, err := c.hub.registry.Renew(context.Background(), c.ConnID, c.epoch)
-				switch {
-				case err != nil: // 与注册表通信失败
-					c.hub.logger().Warn("wskit: registry renew failed, keep connection", "err", err, "connID", c.ConnID, "userID", c.UserID)
-				case ok:
-					c.renewMiss = 0
-				default:
-					c.renewMiss++
-					if n := c.hub.cfg.renewMismatchEvictAfter; n > 0 && c.renewMiss >= n {
-						c.hub.logger().Info("wskit: evict zombie connection after renew misses",
-							"connID", c.ConnID, "userID", c.UserID, "clientType", c.ClientType, "misses", c.renewMiss)
 
-						if !c.closed.CompareAndSwap(false, true) {
-							return // 已由其它路径发起关闭时无需重复写帧，直接退出
-						}
-						// 已被顶替或条目过期，累计未命中，达到阈值后按僵尸连接关闭
-						_ = c.ws.SetWriteDeadline(time.Now().Add(c.hub.cfg.writeDeadline))
-						_ = c.ws.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(CloseCodeRouteMismatch, "replaced by a newer connection"))
-						return
-					}
-				}
+			// 服务端心跳
+			// 续期未驱逐时才探活，避免客户端回 PONG 时撞上刚被关闭的 TCP 连接
+			if err := c.ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(c.hub.cfg.writeDeadline)); err != nil {
+				c.hub.reportError(c, err)
+				return
 			}
 		case <-c.done: // 连接已关闭
 			return
@@ -259,6 +250,12 @@ func (c *Conn) readPump() {
 				c.hub.reportError(c, err)
 			}
 			return
+		}
+
+		// 客户端应用层心跳，客户端检测服务端是否存活
+		if msgType == websocket.TextMessage && string(data) == "PING" {
+			_ = c.SendText("PONG")
+			continue
 		}
 
 		if !c.enqueue(job{msgType: msgType, data: data}) {
@@ -301,7 +298,7 @@ func (c *Conn) runWorker() {
 	defer c.workers.Done()
 	for j := range c.jobs {
 		// 出队即释放该消息占用的字节额度
-		// c.queuedBytes.Add(-int64(len(j.data)))
+		c.queuedBytes.Add(-int64(len(j.data)))
 		c.dispatch(j)
 	}
 }

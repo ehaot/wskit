@@ -10,7 +10,6 @@ type config struct {
 	readDeadline    time.Duration // 单次读超时/网络断开检测：此时间内没读到任何帧（含 PONG）即关闭连接（[WithReadDeadline]）
 	pingPeriod      time.Duration // 服务端 PING 发送周期，必须小于 readDeadline；>0 启用服务端心跳，<=0 禁用并依赖客户端 PING（[WithPingPeriod]）
 
-	renewInterval      time.Duration // 注册表续期周期（续 TTL + 僵尸自检），与 pingPeriod 共用 ticker，周期取两者较小值（[WithRenewInterval]）
 	writeDeadline      time.Duration // 单次写操作的超时时间（[WithWriteDeadline]）
 	sendQueueSize      int           // 每连接发送队列长度，队列满时表示对端消费过慢（[WithSendQueueSize]）
 	handlerQueueSize   int           // 每连接待处理消息队列长度，队列满表示本端处理过慢（[WithHandlerQueueSize]）
@@ -38,7 +37,6 @@ func defaultConfig() config {
 		readLimit:               512 * 1024,
 		readDeadline:            60 * time.Second,
 		pingPeriod:              30 * time.Second,
-		renewInterval:           30 * time.Second,
 		writeDeadline:           10 * time.Second,
 		sendQueueSize:           256,
 		handlerQueueSize:        64,
