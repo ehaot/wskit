@@ -7,7 +7,7 @@ var (
 	ErrClosed = errors.New("wskit: hub is closed")
 	// ErrConnClosed 表示目标连接已关闭
 	ErrConnClosed = errors.New("wskit: connection is closed")
-	// ErrSendQueueFull 表示连接的发送队列已满，消息被丢弃（非阻塞写）
+	// ErrSendQueueFull 表示连接的发送队列已满，消息被丢弃
 	ErrSendQueueFull = errors.New("wskit: send queue is full")
 	// ErrConnNotFound 表示连接不存在或已不在连接池中
 	ErrConnNotFound = errors.New("wskit: connection not found")

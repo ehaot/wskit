@@ -1,47 +1,296 @@
 package wskit
 
-import "time"
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"reflect"
+	"time"
+)
 
-// config 配置项
-type config struct {
-	readBufferSize  int           // WebSocket 读缓冲区大小（[WithReadBufferSize]）
-	writeBufferSize int           // WebSocket 写缓冲区大小（[WithWriteBufferSize]）
-	readLimit       int64         // 单条消息字节上限，超限则关闭连接（[WithReadLimit]）
-	readDeadline    time.Duration // 单次读超时/网络断开检测：此时间内没读到任何帧（含 PONG）即关闭连接（[WithReadDeadline]）
-	pingPeriod      time.Duration // 服务端 PING 发送周期，必须小于 readDeadline；>0 启用服务端心跳，<=0 禁用并依赖客户端 PING（[WithPingPeriod]）
+// Config 配置项
+//
+// 取值约定：
+//
+//   - n > 0   使用该值
+//   - n == 0  使用默认值(零值即「未设置」)
+//   - n == -1 禁用该特性，仅 [HandlerQueueBytes] 与 [RenewMismatchEvictAfter] 支持；其余字段负值同样回退默认值
+type Config struct {
+	ReadBufferSize     int           // WebSocket 读缓冲区大小，默认 1024 字节
+	WriteBufferSize    int           // WebSocket 写缓冲区大小，默认 1024 字节
+	ReadLimit          int64         // 单条消息字节上限，默认 512 KiB，超限则关闭连接
+	PingPeriod         time.Duration // 服务端主动发送 PING 的周期，默认 30s，必须小于 readDeadline
+	ReadDeadline       time.Duration // 单次读超时/网络断开检测，默认 60s，此时间内未收到任何帧则关闭连接
+	WriteDeadline      time.Duration // 单次写操作的超时时间，默认 10s
+	SendQueueSize      int           // 每条连接的发送队列长度，默认 256
+	HandlerQueueSize   int           // 每条连接的待处理消息队列长度，默认 64
+	HandlerQueueBytes  int64         // 每条连接待处理消息的累计字节上限，默认 4 MiB，-1 表示禁用字节上限(只按条数限制)
+	HandlerConcurrency int           // 每连接并发消费队列的 worker 数量，默认 4，最大 64
 
-	writeDeadline      time.Duration // 单次写操作的超时时间（[WithWriteDeadline]）
-	sendQueueSize      int           // 每连接发送队列长度，队列满时表示对端消费过慢（[WithSendQueueSize]）
-	handlerQueueSize   int           // 每连接待处理消息队列长度，队列满表示本端处理过慢（[WithHandlerQueueSize]）
-	handlerQueueBytes  int64         // 每连接待处理消息累计字节上限，0 表示不限（[WithHandlerQueueBytes]）
-	handlerConcurrency int           // 每连接并发消费队列的 worker 数（[WithHandlerConcurrency]）
+	// 集群模式下连续多少次「续期未命中」后驱逐连接，默认 4，
+	// -1 表示禁用(不因续期未命中驱逐，仅依赖跨节点 kick 与本地读超时)
+	//
+	// 连接每次心跳续期时，若注册表中已不再属于本连接（被新连接顶替，或条目已过期），计为一次未命中；连续未命中达到该次数后主动关闭连接
+	RenewMismatchEvictAfter int
+}
 
-	// renewMismatchEvictAfter 集群模式下连续多少次续期未命中后驱逐连接
-	// 0 表示禁用 [WithRenewMismatchEvictAfter]
-	renewMismatchEvictAfter int
-
-	multiTabTypes map[string]struct{} // 允许多标签页多连接的客户端集合（[WithMultiTab]）
+// setting 是 Config 解析后的内部形态
+type setting struct {
+	Config
+	multiTabTypes map[string]struct{} // 允许多标签页多连接的客户端集合
 }
 
 // enabledMultiTab 判断某客户端是否开启多标签页多连接
-func (c *config) enabledMultiTab(clientType string) bool {
+func (c *setting) enabledMultiTab(clientType string) bool {
 	_, ok := c.multiTabTypes[clientType]
 	return ok
 }
 
-// defaultConfig 返回默认配置
-func defaultConfig() config {
-	return config{
-		readBufferSize:          1024,
-		writeBufferSize:         1024,
-		readLimit:               512 * 1024,
-		readDeadline:            60 * time.Second,
-		pingPeriod:              30 * time.Second,
-		writeDeadline:           10 * time.Second,
-		sendQueueSize:           256,
-		handlerQueueSize:        64,
-		handlerQueueBytes:       4 << 20,
-		handlerConcurrency:      4,
-		renewMismatchEvictAfter: 4,
+// resolve 把对外 [Config] 解析为内部 setting
+func resolve(c Config) setting {
+	s := defaultSetting()
+
+	if c.ReadBufferSize > 0 {
+		s.ReadBufferSize = c.ReadBufferSize
+	}
+	if c.WriteBufferSize > 0 {
+		s.WriteBufferSize = c.WriteBufferSize
+	}
+	if c.ReadLimit > 0 {
+		s.ReadLimit = c.ReadLimit
+	}
+	if c.ReadDeadline > 0 {
+		s.ReadDeadline = c.ReadDeadline
+	}
+	if c.PingPeriod >= time.Second {
+		s.PingPeriod = c.PingPeriod
+	}
+	if c.WriteDeadline > 0 {
+		s.WriteDeadline = c.WriteDeadline
+	}
+	if c.SendQueueSize > 0 {
+		s.SendQueueSize = c.SendQueueSize
+	}
+	if c.HandlerQueueSize > 0 {
+		s.HandlerQueueSize = c.HandlerQueueSize
+	}
+	if c.HandlerConcurrency > 0 {
+		s.HandlerConcurrency = min(c.HandlerConcurrency, 64)
+	}
+
+	switch {
+	case c.HandlerQueueBytes == -1:
+		s.HandlerQueueBytes = 0
+	case c.HandlerQueueBytes > 0:
+		s.HandlerQueueBytes = c.HandlerQueueBytes
+	}
+
+	switch {
+	case c.RenewMismatchEvictAfter == -1:
+		s.RenewMismatchEvictAfter = 0
+	case c.RenewMismatchEvictAfter > 0:
+		s.RenewMismatchEvictAfter = c.RenewMismatchEvictAfter
+	}
+
+	return s
+}
+
+// defaultSetting 返回默认配置
+func defaultSetting() setting {
+	return setting{
+		Config: Config{
+			ReadBufferSize:   1024,
+			WriteBufferSize:  1024,
+			ReadLimit:        512 * 1024,
+			ReadDeadline:     60 * time.Second,
+			PingPeriod:       30 * time.Second,
+			WriteDeadline:    10 * time.Second,
+			SendQueueSize:    256,
+			HandlerQueueSize: 64,
+			// 条数上限挡住「大量小消息」，字节上限挡住「少量大消息」，避免大帧在队列里堆积撑爆内存
+			HandlerQueueBytes:       4 << 20,
+			HandlerConcurrency:      4,
+			RenewMismatchEvictAfter: 4,
+		},
 	}
 }
+
+// Hooks WebSocket 事件回调，任何字段都可以为 nil（表示不关心该事件）
+type Hooks struct {
+	// OnConnAuthn 连接前认证事件，返回错误时会以 401 拒绝握手
+	OnConnAuthn func(*http.Request) (userID string, err error)
+
+	// OnConnect 在连接建立后回调
+	OnConnect func(*Conn)
+
+	// OnClose 在连接关闭后回调
+	OnClose func(*Conn)
+
+	// OnMessage 在收到文本原始帧时回调
+	//
+	// 「原始帧」指不含 route 字段的文本消息，带 route 的消息走路由表
+	OnMessage func(*Conn, []byte)
+
+	// OnBinaryMessage 在收到二进制帧时回调
+	OnBinaryMessage func(*Conn, []byte)
+
+	// OnUnrouted 在消息包含 route 字段但路由未命中时回调
+	//
+	// 若为 nil，未命中路由的消息会被静默丢弃（仅记录 Debug 日志）
+	OnUnrouted func(*Conn, string, json.RawMessage)
+
+	// OnError 在读写过程中发生错误时回调
+	OnError func(*Conn, error)
+}
+
+// SetLogger 注入日志器
+func (h *Hub) SetLogger(l Logger) {
+	if l == nil {
+		return
+	}
+	if v := reflect.ValueOf(l); v.Kind() == reflect.Ptr && v.IsNil() {
+		return
+	}
+	h.log = l
+}
+
+// SetHooks 注入事件回调集合，为 nil 的字段不会被覆盖
+func (h *Hub) SetHooks(hks Hooks) {
+	if hks.OnConnAuthn != nil {
+		h.hooks.OnConnAuthn = hks.OnConnAuthn
+	}
+	if hks.OnConnect != nil {
+		h.hooks.OnConnect = hks.OnConnect
+	}
+	if hks.OnClose != nil {
+		h.hooks.OnClose = hks.OnClose
+	}
+	if hks.OnMessage != nil {
+		h.hooks.OnMessage = hks.OnMessage
+	}
+	if hks.OnBinaryMessage != nil {
+		h.hooks.OnBinaryMessage = hks.OnBinaryMessage
+	}
+	if hks.OnUnrouted != nil {
+		h.hooks.OnUnrouted = hks.OnUnrouted
+	}
+	if hks.OnError != nil {
+		h.hooks.OnError = hks.OnError
+	}
+}
+
+// SetClientType 设置客户端类型解析函数
+//
+// 返回空字符串表示该连接不参与客户端类型区分
+func (h *Hub) SetClientType(fn func(*http.Request) string) {
+	if fn != nil {
+		h.clientType = fn
+	}
+}
+
+// SetTabID 设置标签页 ID 解析函数，仅对已开启多 tab 的客户端类型生效
+//
+// 未设置时默认先读 query 参数 "tab"，再读请求头 "X-Tab-ID"
+//
+// 返回空字符串表示该连接不区分标签页，回落为同端单连
+func (h *Hub) SetTabID(fn func(*http.Request) string) {
+	if fn != nil {
+		h.tabID = fn
+	}
+}
+
+// SetCheckOrigin 设置握手时的 Origin 校验函数
+func (h *Hub) SetCheckOrigin(fn func(r *http.Request) bool) {
+	if fn != nil {
+		h.upgrader.CheckOrigin = fn
+	}
+}
+
+// SetMultiTab 设置某客户端启用多标签页多连接
+//
+// clientTypes 指定允许并存的客户端类型，客户端类型由 [Hub.SetClientType] 解析，列出的值必须与 SetClientType 的返回值一致
+//
+// 启用后同一用户同一端可建立任意多条连接（客户端换一个 TabID 即可），库不做连接数限制，防刷需由业务侧通过鉴权、单用户连接上限或限流自行处理
+func (h *Hub) SetMultiTab(clientTypes ...string) {
+	var m map[string]struct{}
+	for _, t := range clientTypes {
+		if t == "" {
+			continue
+		}
+		if m == nil {
+			m = make(map[string]struct{}, len(clientTypes))
+		}
+		m[t] = struct{}{}
+	}
+	h.cfg.multiTabTypes = m
+}
+
+// SetNodeID 设置集群节点 ID
+//
+// 集群模式下必须提供唯一的节点 ID，用于区分不同服务器，未设置时使用自动生成的随机 ID
+func (h *Hub) SetNodeID(id string) {
+	if id == "" || id == h.nodeID {
+		return
+	}
+	if n := h.pool.size(); n > 0 {
+		h.logger().Error("wskit: SetNodeID with live connections has no effect", "current", h.nodeID, "requested", id, "connections", n)
+		return
+	}
+	if !h.forwarderSubscribed {
+		h.nodeID = id
+		return
+	}
+
+	old := h.nodeID
+	ctx := context.Background()
+	if err := h.forwarder.Subscribe(ctx, id, h.handleForwarded); err != nil {
+		h.logger().Error("wskit: forwarder resubscribe failed, keep old nodeID", "old", old, "new", id, "err", err)
+		return
+	}
+	if err := h.forwarder.Unsubscribe(ctx, old); err != nil {
+		h.logger().Warn("wskit: forwarder unsubscribe failed, old channel may still deliver", "nodeID", old, "err", err)
+	}
+	h.nodeID = id
+}
+
+// SetRegistry 注入连接注册表
+//
+// 单机模式下无需调用；集群模式下注入基于 Redis / PostgreSQL 等的实现，用于跨进程共享连接位置信息
+func (h *Hub) SetRegistry(r IConnRegistry) {
+	if r != nil {
+		h.registry = r
+	}
+}
+
+// SetForwarder 注入消息转发器，并立即订阅本节点的转发消息
+//
+// 单机模式下无需调用；集群模式下注入基于 Redis Pub/Sub / NATS 等的实现，用于跨节点转发消息
+//
+// 建议先调用 [Hub.SetNodeID] 再调用本方法：订阅会直接使用最终 nodeID，只需一次 Subscribe；
+// 反之 SetNodeID 需额外迁移订阅(先订阅新频道、再退订旧频道)
+func (h *Hub) SetForwarder(f IForwarder) {
+	if f == nil {
+		return
+	}
+	h.forwarder = f
+	if err := f.Subscribe(context.Background(), h.nodeID, h.handleForwarded); err != nil {
+		h.logger().Error("wskit: forwarder subscribe failed", "nodeID", h.nodeID, "err", err)
+		return
+	}
+	h.forwarderSubscribed = true
+}
+
+// defaultTabID 默认的标签页 tabID 解析方法
+func defaultTabID(r *http.Request) string {
+	if v := r.URL.Query().Get("tab"); v != "" {
+		return v
+	}
+	return r.Header.Get("X-Tab-ID")
+}
+
+// defaultClientType 默认的客户端类型解析方法
+//
+// 默认不区分客户端类型：所有连接归为同一端，同一用户只保留一条连接
+//
+// 需要多端并存（如 web 与 app 同时在线）时由业务系统传入解析函数
+func defaultClientType(r *http.Request) string { return "" }

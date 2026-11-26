@@ -13,9 +13,9 @@ type envelope struct {
 //   - 原始格式："aaa" / 123 / {"a":"b"} 等
 //
 // 返回值：
-//   - route:  路由路径（仅当 routed 为 true 时有意义）
-//   - data:   业务 payload 的原始字节，延迟到 [Context.Bind] 时才解析
-//   - routed: 是否为路由格式（即 JSON 对象且含非空 route 字段）
+//   - route:  路由路径
+//   - data:   业务 payload 的原始字节
+//   - routed: 是否为路由格式
 func decodeEnvelope(raw []byte) (route string, data json.RawMessage, routed bool) {
 	i := firstNonSpace(raw)
 	if i < 0 || raw[i] != '{' {

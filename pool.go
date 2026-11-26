@@ -21,6 +21,7 @@ type pool struct {
 	userMu sync.RWMutex // byUser 读写锁
 
 	// 按槽位 slot 存储，用于实现「同一用户同一槽位只保留一条连接」
+	//
 	// 单 tab 模式下 slot 即 ClientType，多 tab 模式下为 ClientType + TabID
 	byUser map[string]map[string]*Conn // userID -> slot -> *Conn
 
@@ -132,10 +133,14 @@ func (p *pool) getByUserClient(userID, clientType string) []*Conn {
 // 开启多 tab 时同一客户端可能有多条连接，此处返回第一条
 // 未找到时返回 nil
 func (p *pool) getConnByUserClient(userID, clientType string) *Conn {
-	out := p.getByUserClient(userID, clientType)
-	if len(out) > 0 {
-		return out[0]
+	p.userMu.RLock()
+	for _, c := range p.byUser[userID] {
+		if c.ClientType == clientType {
+			p.userMu.RUnlock()
+			return c
+		}
 	}
+	p.userMu.RUnlock()
 	return nil
 }
 

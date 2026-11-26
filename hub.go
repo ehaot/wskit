@@ -17,7 +17,7 @@ type Hub struct {
 
 	log Logger
 
-	cfg config
+	cfg setting
 
 	router *router // 消息路由表——路由数据
 
@@ -30,56 +30,50 @@ type Hub struct {
 	// tabID 解析浏览器标签页 ID，仅对开启多 tab 的客户端调用
 	tabID func(*http.Request) string
 
+	// clientType 解析客户端类型
 	clientType func(*http.Request) string
 
 	mu     sync.RWMutex
 	closed bool // 表示 Hub 已关闭，不再接收新连接
 	wg     sync.WaitGroup
 
-	registry  IConnRegistry // 集群模式下连接的注册表
-	forwarder IForwarder    // 集群模式下消息的转发器
+	registry            IConnRegistry // 集群模式下连接的注册表
+	forwarder           IForwarder    // 集群模式下消息的转发器
+	forwarderSubscribed bool          // 是否已向集群消息转发器完成订阅
 }
 
-// 创建 Hub 实例
-func New(opts ...Option) *Hub {
+// New 按默认配置创建 Hub 实例
+func New() *Hub { return NewWithConfig(Config{}) }
+
+// NewWithConfig 按自定义配置创建 Hub 实例，未填写的字段使用默认值
+func NewWithConfig(cfg Config) *Hub {
+	s := resolve(cfg)
+
+	// 心跳周期必须小于读超时，否则连接会被误判为断开
+	if s.PingPeriod >= s.ReadDeadline {
+		s.PingPeriod = s.ReadDeadline / 2
+	}
+
 	h := &Hub{
-		nodeID:    rand.Text(),
-		cfg:       defaultConfig(),
-		pool:      newPool(),
-		router:    newRouter(),
-		forwarder: noopForwarder{},
+		cfg:        s,
+		nodeID:     rand.Text(),
+		pool:       newPool(),
+		router:     newRouter(),
+		forwarder:  noopForwarder{},
+		clientType: defaultClientType,
+		tabID:      defaultTabID,
+		upgrader: &websocket.Upgrader{
+			ReadBufferSize:  s.ReadBufferSize,
+			WriteBufferSize: s.WriteBufferSize,
+		},
 	}
 
-	h.upgrader = &websocket.Upgrader{
-		ReadBufferSize:  h.cfg.readBufferSize,
-		WriteBufferSize: h.cfg.writeBufferSize,
-	}
-
-	for _, opt := range opts {
-		if opt != nil {
-			opt(h)
-		}
-	}
-
-	if h.registry == nil {
-		h.registry = &localRegistry{hub: h}
-	}
-	if h.clientType == nil {
-		h.clientType = defaultClientType
-	}
-	if h.tabID == nil {
-		h.tabID = defaultTabID
-	}
-
-	// 订阅跨节点转发消息
-	_ = h.forwarder.Subscribe(context.Background(), h.nodeID, h.handleForwarded)
+	h.registry = &localRegistry{hub: h}
 
 	return h
-
 }
 
 // Upgrade 将 HTTP 请求升级为 WebSocket 连接
-// 升级失败返回
 func (h *Hub) Upgrade(w http.ResponseWriter, r *http.Request) error {
 	h.mu.RLock()
 	if h.closed {
@@ -120,6 +114,7 @@ func (h *Hub) Upgrade(w http.ResponseWriter, r *http.Request) error {
 	if evicted := h.pool.add(c); evicted != nil {
 		h.logger().Info("wskit: evict local duplicate connection",
 			"userID", userID, "clientType", clientType, "tabID", c.TabID, "oldConnID", evicted.ConnID, "newConnID", c.ConnID)
+
 		_ = evicted.CloseWithCode(CloseCodeReplaced, "replaced by a newer connection")
 	}
 
@@ -140,8 +135,9 @@ func (h *Hub) Upgrade(w http.ResponseWriter, r *http.Request) error {
 
 	go c.writePump()
 
-	c.workers.Add(h.cfg.handlerConcurrency)
-	for i := 0; i < h.cfg.handlerConcurrency; i++ {
+	// 启动本连接的 worker 组，消费 jobs 队列消息
+	c.workers.Add(h.cfg.HandlerConcurrency)
+	for i := 0; i < h.cfg.HandlerConcurrency; i++ {
 		go c.runWorker()
 	}
 
@@ -155,23 +151,9 @@ func (h *Hub) Upgrade(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// 设置 Origin，配置跨域请求
-func (h *Hub) SetOrigin(fn func(r *http.Request) bool) {
-	h.upgrader.CheckOrigin = fn
-}
-
-func (h *Hub) SetClientType(fn func(r *http.Request) string) {
-	h.clientType = fn
-}
-
-func (h *Hub) SetTabID(fn func(r *http.Request) string) {
-	h.tabID = fn
-}
-
 // Handle 注册路由处理函数
 //
-// 客户端发送 {"route":"/api/user/create","data":{...}} 时，
-// 会匹配此注册的路由并调用对应 handler
+// 客户端发送 {"route":"/api/user/create","data":any} 时，匹配此注册的路由并调用对应 handler
 func (h *Hub) Handle(route string, handler Handler) {
 	h.router.register(route, handler)
 }
@@ -242,8 +224,7 @@ func (h *Hub) ConnByID(connID string) *Conn { return h.pool.get(connID) }
 
 // ConnByUserClient 返回某用户某客户端的第一条连接
 //
-// 开启多 tab 时同一客户端可能有多条连接，此处返回第一条
-// 未找到时返回 nil
+// 开启多 tab 时同一客户端可能有多条连接，此处返回第一条，未找到时返回 nil
 func (h *Hub) ConnByUserClient(userID, clientType string) *Conn {
 	return h.pool.getConnByUserClient(userID, clientType)
 }
@@ -288,11 +269,13 @@ func (h *Hub) handleForwarded(payload []byte) {
 			})
 			return
 		}
+
 		if p.ConnID != "" { // 单发
 			if c := h.pool.get(p.ConnID); c != nil {
 				_ = c.Send(m)
 			}
 		}
+
 		for _, id := range p.ConnIDs { // 批量转发
 			if c := h.pool.get(id); c != nil {
 				_ = c.Send(m)

@@ -10,7 +10,9 @@ const (
 	FwdKindKick    = 1 // 转发：踢除僵尸连接
 )
 
-// 集群模式下消息的转发器接口
+// IForwarder 集群模式下消息的转发器接口
+//
+// 集群部署下，当目标连接不在本机连接池内时，将消息转发到目标连接所在的节点
 type IForwarder interface {
 	// Publish 将消息发布到指定节点
 	Publish(ctx context.Context, targetNodeID string, payload []byte) error
@@ -18,8 +20,11 @@ type IForwarder interface {
 	// Broadcast 广播消息到所有节点
 	Broadcast(ctx context.Context, payload []byte) error
 
-	// Subscribe 订阅本节点的转发消息
+	// Subscribe 订阅本节点的转发消息，收到消息时调用 handler
 	Subscribe(ctx context.Context, nodeID string, handler func(payload []byte)) error
+
+	// Unsubscribe 取消对指定节点的订阅，释放其占用的资源
+	Unsubscribe(ctx context.Context, nodeID string) error
 
 	// Close 关闭转发器，释放订阅资源
 	Close() error
@@ -31,6 +36,7 @@ type noopForwarder struct{}
 func (noopForwarder) Publish(context.Context, string, []byte) error         { return nil }
 func (noopForwarder) Broadcast(context.Context, []byte) error               { return nil }
 func (noopForwarder) Subscribe(context.Context, string, func([]byte)) error { return nil }
+func (noopForwarder) Unsubscribe(context.Context, string) error             { return nil }
 func (noopForwarder) Close() error                                          { return nil }
 
 // ForwardedPayload 跨节点转发的消息格式

@@ -21,11 +21,11 @@ func (m ConnMeta) SlotKey() string {
 	return m.ClientType
 }
 
-// 集群模式下连接的注册表接口
+// IConnRegistry 集群模式下连接的注册表接口
 type IConnRegistry interface {
 	// Register 注册一条连接，返回被顶替的旧连接（如有）
 	//
-	// 当同一 Slot 已存在另一条连接时，旧连接的 ConnMeta 会被返回，调用方负责向旧连接所在节点发送 kick
+	// 当同一 Slot 已存在另一条连接时，返回旧连接信息，调用方负责向旧连接所在节点发送 kick
 	Register(ctx context.Context, m ConnMeta) (evicted *ConnMeta, err error)
 
 	// Unregister 注销一条连接
@@ -35,8 +35,7 @@ type IConnRegistry interface {
 
 	// Renew 续期连接的注册信息（刷新 TTL）
 	//
-	// ok == false 且 err == nil 时该连接已不属于本连接（被新连接顶替，或条目已过期）
-	// 超过 renewMismatchEvictAfter 后驱逐连接
+	// ok == false 且 err == nil 时该连接已不属于本连接，超过 [Config.RenewMismatchEvictAfter] 后驱逐连接
 	Renew(ctx context.Context, connID string, epoch int64) (ok bool, err error)
 
 	// LookupByUser 查找某用户的所有在线连接
@@ -55,10 +54,8 @@ type localRegistry struct {
 }
 
 func (r *localRegistry) Register(context.Context, ConnMeta) (*ConnMeta, error) { return nil, nil }
-
-func (r *localRegistry) Unregister(context.Context, string, int64) error { return nil }
-
-func (r *localRegistry) Renew(context.Context, string, int64) (bool, error) { return true, nil }
+func (r *localRegistry) Unregister(context.Context, string, int64) error       { return nil }
+func (r *localRegistry) Renew(context.Context, string, int64) (bool, error)    { return true, nil }
 
 func (r *localRegistry) LookupByUser(_ context.Context, userID string) ([]ConnMeta, error) {
 	conns := r.hub.pool.getByUser(userID)

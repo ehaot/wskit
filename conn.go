@@ -30,25 +30,22 @@ type Conn struct {
 
 	slot string // 同一用户下的唯一槽位键
 
-	ws *websocket.Conn
-
+	ws  *websocket.Conn
 	hub *Hub
 
-	// 待写出的消息队列
+	// 待写出的消息队列，容量取自 [Config.SendQueueSize]
 	out chan Message
 
-	// 待处理的客户端消息队列
-	jobs    chan job
-	workers sync.WaitGroup
-	// 记录 jobs 中尚未处理的消息累计字节数，用于按字节上限判定慢消费者
-	queuedBytes atomic.Int64
+	jobs        chan job       // 待处理的客户端消息队列，容量取自 [Config.HandlerQueueSize]
+	workers     sync.WaitGroup // 消费 jobs 队列的工作组，容量取自 [Config.HandlerConcurrency]
+	queuedBytes atomic.Int64   // 记录 jobs 中尚未处理的消息累计字节数，用于按字节上限判定慢消费者，上限为 [Config.HandlerQueueBytes]
 
 	// 表示 物理拆除已开始，此时关闭帧已经写出
 	done chan struct{}
 	// 表示 已进入关闭流程、不再接受新的发送
 	closed atomic.Bool
 
-	epoch     int64 // 抢占版本号(集群模式下检测僵尸连接)
+	epoch     int64 // 抢占版本号，集群模式下检测僵尸连接
 	renewMiss int   // 连续续期未命中次数
 
 	keys sync.Map // 连接级自定义数据
@@ -62,8 +59,8 @@ func newConn(h *Hub, ws *websocket.Conn, r *http.Request, userID, clientType str
 		Request:    r,
 		hub:        h,
 		ws:         ws,
-		out:        make(chan Message, h.cfg.sendQueueSize),
-		jobs:       make(chan job, h.cfg.handlerQueueSize),
+		out:        make(chan Message, h.cfg.SendQueueSize),
+		jobs:       make(chan job, h.cfg.HandlerQueueSize),
 		done:       make(chan struct{}),
 		epoch:      time.Now().UnixNano(),
 	}
@@ -146,13 +143,13 @@ func (c *Conn) CloseWithCode(code int, text string) error {
 	select {
 	case c.out <- Message{Type: websocket.CloseMessage, Data: payload}:
 	default: // 队列满时直接关闭连接
-		_ = c.ws.WriteControl(websocket.CloseMessage, payload, time.Now().Add(c.hub.cfg.writeDeadline))
+		_ = c.ws.WriteControl(websocket.CloseMessage, payload, time.Now().Add(c.hub.cfg.WriteDeadline))
 		_ = c.ws.Close()
 	}
 	return nil
 }
 
-// meta 返回连接在集群中的位置信息快照
+// Meta 返回连接在集群中的位置信息快照
 func (c *Conn) Meta() ConnMeta {
 	return ConnMeta{
 		ConnID:     c.ConnID,
@@ -167,7 +164,7 @@ func (c *Conn) Meta() ConnMeta {
 
 // writePump 循环向连接(客户端)写出消息
 func (c *Conn) writePump() {
-	ticker := time.NewTicker(c.hub.cfg.pingPeriod)
+	ticker := time.NewTicker(c.hub.cfg.PingPeriod)
 	defer ticker.Stop()
 
 	defer func() { _ = c.ws.Close() }()
@@ -175,7 +172,7 @@ func (c *Conn) writePump() {
 	for {
 		select {
 		case m := <-c.out: // 写消息的 channel
-			_ = c.ws.SetWriteDeadline(time.Now().Add(c.hub.cfg.writeDeadline))
+			_ = c.ws.SetWriteDeadline(time.Now().Add(c.hub.cfg.WriteDeadline))
 			if err := c.ws.WriteMessage(m.Type, m.Data); err != nil {
 				c.hub.reportError(c, err)
 				return
@@ -193,7 +190,7 @@ func (c *Conn) writePump() {
 				c.renewMiss = 0
 			default:
 				c.renewMiss++
-				if n := c.hub.cfg.renewMismatchEvictAfter; n > 0 && c.renewMiss >= n {
+				if n := c.hub.cfg.RenewMismatchEvictAfter; n > 0 && c.renewMiss >= n {
 					c.hub.logger().Info("wskit: evict zombie connection after renew misses",
 						"connID", c.ConnID, "userID", c.UserID, "clientType", c.ClientType, "misses", c.renewMiss)
 
@@ -201,7 +198,7 @@ func (c *Conn) writePump() {
 						return // 已由其它路径发起关闭时无需重复写帧，直接退出
 					}
 					// 已被顶替或条目过期，累计未命中，达到阈值后按僵尸连接关闭
-					_ = c.ws.SetWriteDeadline(time.Now().Add(c.hub.cfg.writeDeadline))
+					_ = c.ws.SetWriteDeadline(time.Now().Add(c.hub.cfg.WriteDeadline))
 					_ = c.ws.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(CloseCodeRouteMismatch, "replaced by a newer connection"))
 					return
 				}
@@ -209,7 +206,7 @@ func (c *Conn) writePump() {
 
 			// 服务端心跳
 			// 续期未驱逐时才探活，避免客户端回 PONG 时撞上刚被关闭的 TCP 连接
-			if err := c.ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(c.hub.cfg.writeDeadline)); err != nil {
+			if err := c.ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(c.hub.cfg.WriteDeadline)); err != nil {
 				c.hub.reportError(c, err)
 				return
 			}
@@ -227,20 +224,20 @@ func (c *Conn) readPump() {
 		c.hub.invoke(c, "OnConnect", fn)
 	}
 
-	c.ws.SetReadLimit(c.hub.cfg.readLimit)
-	_ = c.ws.SetReadDeadline(time.Now().Add(c.hub.cfg.readDeadline))
+	c.ws.SetReadLimit(c.hub.cfg.ReadLimit)
+	_ = c.ws.SetReadDeadline(time.Now().Add(c.hub.cfg.ReadDeadline))
 
 	// 服务端发 PING 客户端回 PONG
 	// PONG 消息的处理方法
 	c.ws.SetPongHandler(func(string) error {
-		return c.ws.SetReadDeadline(time.Now().Add(c.hub.cfg.readDeadline))
+		return c.ws.SetReadDeadline(time.Now().Add(c.hub.cfg.ReadDeadline))
 	})
 
 	// 客户端发 PING 服务端回 PONG
 	// PING 消息的处理方法
 	c.ws.SetPingHandler(func(appData string) error {
-		_ = c.ws.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(c.hub.cfg.writeDeadline))
-		return c.ws.SetReadDeadline(time.Now().Add(c.hub.cfg.readDeadline))
+		_ = c.ws.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(c.hub.cfg.WriteDeadline))
+		return c.ws.SetReadDeadline(time.Now().Add(c.hub.cfg.ReadDeadline))
 	})
 
 	for {
@@ -267,8 +264,9 @@ func (c *Conn) readPump() {
 // enqueue 把消息加入 job 队列中
 func (c *Conn) enqueue(j job) bool {
 	size := int64(len(j.data))
-	limit := c.hub.cfg.handlerQueueBytes
+	limit := c.hub.cfg.HandlerQueueBytes
 
+	// 先按字节预留额度，再尝试入队，超限则回滚
 	if limit > 0 && c.queuedBytes.Add(size) > limit {
 		c.queuedBytes.Add(-size)
 		c.dropSlow(size, "byte-limit")
@@ -289,13 +287,15 @@ func (c *Conn) enqueue(j job) bool {
 func (c *Conn) dropSlow(size int64, reason string) {
 	c.hub.logger().Warn("wskit: handler queue overflow, close slow connection",
 		"connID", c.ConnID, "userID", c.UserID, "clientType", c.ClientType,
-		"reason", reason, "messageSize", size, "queueSize", c.hub.cfg.handlerQueueSize, "queueBytes", c.hub.cfg.handlerQueueBytes)
+		"reason", reason, "messageSize", size, "queueSize", c.hub.cfg.HandlerQueueSize, "queueBytes", c.hub.cfg.HandlerQueueBytes)
+
 	_ = c.CloseWithCode(CloseCodeSlowConsumer, "handler queue overflow")
 }
 
 // runWorker 消费 job 队列中的消息
 func (c *Conn) runWorker() {
 	defer c.workers.Done()
+
 	for j := range c.jobs {
 		// 出队即释放该消息占用的字节额度
 		c.queuedBytes.Add(-int64(len(j.data)))
@@ -320,7 +320,7 @@ func (c *Conn) dispatch(j job) {
 		return
 	}
 
-	// 文本帧：尝试信封解码
+	// 文本帧：先解码信封，判断是否路由格式
 	route, data, routed := decodeEnvelope(j.data)
 	if routed {
 		if handler := c.hub.router.lookup(route); handler != nil {
