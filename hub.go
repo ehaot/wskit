@@ -240,50 +240,6 @@ func (h *Hub) ConnsByUser(userID string) []*Conn { return h.pool.getByUser(userI
 // NodeID 返回当前 Hub 的节点 ID（集群模式下用于区分不同服务器）
 func (h *Hub) NodeID() string { return h.nodeID }
 
-// handleForwarded 处理从其它节点转发过来的消息
-//
-// 收到转发消息后只在本地连接池中投递，不再二次转发
-func (h *Hub) handleForwarded(payload []byte) {
-	p, err := decodeForward(payload)
-	if err != nil {
-		h.logger().Debug("wskit: failed to decode forwarded payload", "err", err)
-		return
-	}
-
-	switch p.Kind {
-	case FwdKindKick: // 关闭本机上对应的僵尸连接
-		if c := h.pool.get(p.ConnID); c != nil {
-			h.logger().Info("wskit: kicking zombie connection", "connID", p.ConnID, "reason", p.Reason)
-			_ = c.CloseWithCode(CloseCodeReplaced, p.Reason)
-		}
-	case FwdKindMessage: // 向本地连接投递消息
-		m := Message{Type: p.MsgType, Data: p.Data}
-		if p.All {
-			if p.Origin == h.nodeID {
-				return
-			}
-			// 广播到本机所有连接
-			h.pool.rangeAll(func(c *Conn) bool {
-				_ = c.Send(m)
-				return true
-			})
-			return
-		}
-
-		if p.ConnID != "" { // 单发
-			if c := h.pool.get(p.ConnID); c != nil {
-				_ = c.Send(m)
-			}
-		}
-
-		for _, id := range p.ConnIDs { // 批量转发
-			if c := h.pool.get(id); c != nil {
-				_ = c.Send(m)
-			}
-		}
-	}
-}
-
 // remove 移出连接池、关闭底层连接、关闭通知
 func (h *Hub) remove(c *Conn) {
 	c.closed.Store(true)
