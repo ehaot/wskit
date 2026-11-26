@@ -10,22 +10,21 @@ type ConnMeta struct {
 	TabID      string // 标签页 ID
 	NodeID     string // 所在服务器节点 ID
 	Epoch      int64  // 抢占版本号（UnixNano），用于检测僵尸连接
-	Slot       string // 同一用户下的唯一槽位键
 }
 
 // SlotKey 返回用户级唯一槽位键
 func (m ConnMeta) SlotKey() string {
-	if m.Slot != "" {
-		return m.Slot
+	if m.TabID == "" {
+		return m.ClientType
 	}
-	return m.ClientType
+	return m.ClientType + multiTabSeparator + m.TabID
 }
 
 // IConnRegistry 集群模式下连接的注册表接口
 type IConnRegistry interface {
 	// Register 注册一条连接，返回被顶替的旧连接（如有）
 	//
-	// 当同一 Slot 已存在另一条连接时，返回旧连接信息，调用方负责向旧连接所在节点发送 kick
+	// 当同一(UserID,SlotKey)已存在另一条连接时，返回旧连接信息，调用方负责向旧连接所在节点发送 kick
 	Register(ctx context.Context, m ConnMeta) (evicted *ConnMeta, err error)
 
 	// Unregister 注销一条连接

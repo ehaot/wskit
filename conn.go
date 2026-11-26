@@ -158,7 +158,6 @@ func (c *Conn) Meta() ConnMeta {
 		TabID:      c.TabID,
 		NodeID:     c.hub.nodeID,
 		Epoch:      c.epoch,
-		Slot:       c.slot,
 	}
 }
 
