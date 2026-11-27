@@ -11,10 +11,6 @@ var (
 	ErrSendQueueFull = errors.New("wskit: send queue is full")
 	// ErrConnNotFound 表示连接不存在或已不在连接池中
 	ErrConnNotFound = errors.New("wskit: connection not found")
-	// ErrServerStarted 表示 Server 已经启动，重复调用 Start 时返回
-	ErrServerStarted = errors.New("wskit: server already started")
-	// ErrServerStopped 表示 Server 已经停止，不能再启动
-	ErrServerStopped = errors.New("wskit: server already stopped")
 )
 
 const (

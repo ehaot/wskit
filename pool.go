@@ -96,6 +96,7 @@ func (p *pool) get(connID string) *Conn {
 	sh := p.shardFor(connID)
 	sh.mu.RLock()
 	if c, ok := sh.conns[connID]; ok {
+		sh.mu.RUnlock()
 		return c
 	}
 	sh.mu.RUnlock()
