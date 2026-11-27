@@ -34,13 +34,13 @@ func (r *RedisRegistry) Register(ctx context.Context, m wskit.ConnMeta) (*wskit.
 
 	pipe := r.cli.Pipeline()
 	pipe.HSet(ctx, ck, map[string]any{
-		"ConnID":     m.ConnID,
-		"UserID":     m.UserID,
-		"ClientType": m.ClientType,
-		"TabID":      m.TabID,
+		"connId":     m.ConnID,
+		"userId":     m.UserID,
+		"clientType": m.ClientType,
+		"tabId":      m.TabID,
 		"slot":       m.SlotKey(),
-		"NodeID":     m.NodeID,
-		"Epoch":      strconv.FormatInt(m.Epoch, 10),
+		"nodeId":     m.NodeID,
+		"epoch":      strconv.FormatInt(m.Epoch, 10),
 	})
 	pipe.Expire(ctx, ck, r.connTTL)
 	pipe.SAdd(ctx, nk, m.ConnID)
@@ -251,13 +251,13 @@ func (r *RedisRegistry) userKey(userID string) string { return r.prefix + ":user
 func (r *RedisRegistry) nodeKey(nodeID string) string { return r.prefix + ":node:" + nodeID }
 
 func metaFromHash(h map[string]string) wskit.ConnMeta {
-	epoch, _ := strconv.ParseInt(h["Epoch"], 10, 64)
+	epoch, _ := strconv.ParseInt(h["epoch"], 10, 64)
 	return wskit.ConnMeta{
-		ConnID:     h["ConnID"],
-		UserID:     h["UserID"],
-		ClientType: h["ClientType"],
-		TabID:      h["TabID"],
-		NodeID:     h["NodeID"],
+		ConnID:     h["connId"],
+		UserID:     h["userId"],
+		ClientType: h["clientType"],
+		TabID:      h["tabId"],
+		NodeID:     h["nodeId"],
 		Epoch:      epoch,
 	}
 }

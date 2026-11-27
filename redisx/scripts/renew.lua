@@ -4,6 +4,6 @@ local e = redis.call('HGET', KEYS[1], 'epoch')
 if not e then return {} end
 if e ~= ARGV[1] then return {} end
 redis.call('EXPIRE', KEYS[1], ARGV[2])
-local uid = redis.call('HGET', KEYS[1], 'user_id') or ''
-local nid = redis.call('HGET', KEYS[1], 'node_id') or ''
+local uid = redis.call('HGET', KEYS[1], 'userId') or ''
+local nid = redis.call('HGET', KEYS[1], 'nodeId') or ''
 return {uid, nid}

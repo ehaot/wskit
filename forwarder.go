@@ -14,13 +14,13 @@ const (
 //
 // 集群部署下，当目标连接不在本机连接池内时，将消息转发到目标连接所在的节点
 type IForwarder interface {
-	// Publish 将消息发布到指定节点
+	// Publish 将消息投递到指定节点的私有频道
 	Publish(ctx context.Context, targetNodeID string, payload []byte) error
 
-	// Broadcast 广播消息到所有节点
+	// Broadcast 广播消息到所有节点，投递到全局频道
 	Broadcast(ctx context.Context, payload []byte) error
 
-	// Subscribe 订阅本节点的转发消息，收到消息时调用 handler
+	// Subscribe 订阅本节点的转发消息，收到消息时调用 handler，此方法应该非阻塞，注册后立即返回
 	Subscribe(ctx context.Context, nodeID string, handler func(payload []byte)) error
 
 	// Unsubscribe 取消对指定节点的订阅，释放其占用的资源

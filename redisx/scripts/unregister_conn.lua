@@ -5,10 +5,10 @@
 local e = redis.call('HGET', KEYS[1], 'epoch')
 if not e then return {} end
 if e ~= ARGV[1] then return {} end
-local uid = redis.call('HGET', KEYS[1], 'user_id') or ''
-local ct  = redis.call('HGET', KEYS[1], 'client_type') or ''
+local uid = redis.call('HGET', KEYS[1], 'userId') or ''
+local ct  = redis.call('HGET', KEYS[1], 'clientType') or ''
 local slot = redis.call('HGET', KEYS[1], 'slot')
 if not slot or slot == '' then slot = ct end
-local nid = redis.call('HGET', KEYS[1], 'node_id') or ''
+local nid = redis.call('HGET', KEYS[1], 'nodeId') or ''
 redis.call('DEL', KEYS[1])
 return {uid, slot, nid}
