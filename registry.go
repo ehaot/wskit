@@ -22,7 +22,7 @@ func (m ConnMeta) SlotKey() string {
 
 // IConnRegistry 集群模式下连接的注册表接口
 type IConnRegistry interface {
-	// Register 注册一条连接，返回被顶替的旧连接（如有）
+	// Register 注册连接，返回被顶替的旧连接（如有）
 	//
 	// 当同一(UserID,SlotKey)已存在另一条连接时，返回旧连接信息，调用方负责向旧连接所在节点发送 kick
 	Register(ctx context.Context, m ConnMeta) (evicted *ConnMeta, err error)
