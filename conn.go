@@ -148,7 +148,7 @@ func (c *Conn) CloseWithCode(code int, text string) error {
 }
 
 // Meta 返回连接在集群中的位置信息快照
-func (c *Conn) Meta() ConnMeta {
+func (c *Conn) meta() ConnMeta {
 	return ConnMeta{
 		ConnID:     c.ConnID,
 		UserID:     c.UserID,

@@ -119,10 +119,10 @@ func (h *Hub) Upgrade(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	// 注册到集群连接注册表，获取被顶替的旧连接
-	if evictedMeta, err := h.registry.Register(context.Background(), c.Meta()); err != nil {
+	if evictedMeta, err := h.registry.Register(context.Background(), c.meta()); err != nil {
 		h.logger().Error("wskit: registry register failed", "err", err, "connID", c.ConnID)
 	} else if evictedMeta != nil && evictedMeta.NodeID != h.nodeID && evictedMeta.ConnID != c.ConnID {
-		// 旧连接在另一台机器上——发 kick 让对方关闭它
+		// 旧连接在另一台机器上，转发 kick 让对方关闭它
 		h.logger().Info("wskit: kick remote zombie connection",
 			"oldConnID", evictedMeta.ConnID, "oldNodeID", evictedMeta.NodeID, "newConnID", c.ConnID, "userID", userID, "clientType", clientType)
 

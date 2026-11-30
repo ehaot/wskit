@@ -53,6 +53,8 @@ func (r *RedisRegistry) Register(ctx context.Context, m wskit.ConnMeta) (*wskit.
 
 	oldConnID, err := r.registerUser(ctx, m.UserID, m.SlotKey(), m.ConnID)
 	if err != nil && !errors.Is(err, redis.Nil) {
+		// 注册失败，回滚已写入的 conn 元数据，避免留下无人认领的孤儿连接
+		_ = r.cli.Del(ctx, ck).Err()
 		return nil, err
 	}
 	if oldConnID == "" || oldConnID == m.ConnID {
@@ -61,15 +63,16 @@ func (r *RedisRegistry) Register(ctx context.Context, m wskit.ConnMeta) (*wskit.
 
 	// 取旧连接的元数据
 	old, ok, err := r.LookupByConnID(ctx, oldConnID)
+
+	// 不管旧连接的元数据是否查找成功，都删除旧连接的注册记录，避免查找失败时旧连接成僵尸连接
+	_ = r.cli.Del(ctx, r.connKey(oldConnID)).Err()
+
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
 		return nil, nil
 	}
-
-	// 尽力删除旧连接的注册记录
-	_ = r.cli.Del(ctx, r.connKey(oldConnID)).Err()
 
 	return &old, nil
 }
