@@ -5,7 +5,6 @@ import (
 	_ "embed"
 	"errors"
 	"sort"
-	"strconv"
 	"time"
 
 	"gitee.com/ehaot/wskit"
@@ -40,7 +39,6 @@ func (r *RedisRegistry) Register(ctx context.Context, m wskit.ConnMeta) (*wskit.
 		"tabId":      m.TabID,
 		"slot":       m.SlotKey(),
 		"nodeId":     m.NodeID,
-		"epoch":      strconv.FormatInt(m.Epoch, 10),
 	})
 	pipe.Expire(ctx, ck, r.connTTL)
 	pipe.SAdd(ctx, nk, m.ConnID)
@@ -69,12 +67,16 @@ func (r *RedisRegistry) Register(ctx context.Context, m wskit.ConnMeta) (*wskit.
 	if !ok {
 		return nil, nil
 	}
+
+	// 尽力删除旧连接的注册记录
+	_ = r.cli.Del(ctx, r.connKey(oldConnID)).Err()
+
 	return &old, nil
 }
 
-// Unregister 在 epoch 匹配时注销连接
-func (r *RedisRegistry) Unregister(ctx context.Context, connID string, epoch int64) error {
-	res, err := r.unregisterConn(ctx, connID, epoch)
+// Unregister 注销连接
+func (r *RedisRegistry) Unregister(ctx context.Context, connID string) error {
+	res, err := r.unregisterConn(ctx, connID)
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
 			return nil
@@ -102,9 +104,9 @@ func (r *RedisRegistry) Unregister(ctx context.Context, connID string, epoch int
 	return nil
 }
 
-// Renew 续期，返回 epoch 是否匹配（false 表示本连接已被顶替，应关闭）
-func (r *RedisRegistry) Renew(ctx context.Context, connID string, epoch int64) (bool, error) {
-	res, err := r.renew(ctx, connID, epoch)
+// Renew 续期，返回记录是否存在（false 表示本连接已被顶替删除或已过期，应关闭）
+func (r *RedisRegistry) Renew(ctx context.Context, connID string) (bool, error) {
+	res, err := r.renew(ctx, connID)
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
 			return false, nil
@@ -182,7 +184,7 @@ func (r *RedisRegistry) LookupByNode(ctx context.Context, nodeID string) ([]wski
 		for i, id := range missing {
 			members[i] = id
 		}
-		_, _ = r.cli.SRem(ctx, r.nodeKey(nodeID), members...).Result()
+		_ = r.cli.SRem(ctx, r.nodeKey(nodeID), members...).Err()
 	}
 	return metas, nil
 }
@@ -251,14 +253,12 @@ func (r *RedisRegistry) userKey(userID string) string { return r.prefix + ":user
 func (r *RedisRegistry) nodeKey(nodeID string) string { return r.prefix + ":node:" + nodeID }
 
 func metaFromHash(h map[string]string) wskit.ConnMeta {
-	epoch, _ := strconv.ParseInt(h["epoch"], 10, 64)
 	return wskit.ConnMeta{
 		ConnID:     h["connId"],
 		UserID:     h["userId"],
 		ClientType: h["clientType"],
 		TabID:      h["tabId"],
 		NodeID:     h["nodeId"],
-		Epoch:      epoch,
 	}
 }
 
@@ -288,9 +288,9 @@ func (r *RedisRegistry) registerUser(ctx context.Context, userID, slot, connID s
 	return registerUserScript.Run(ctx, r.cli, []string{r.userKey(userID)}, slot, connID, r.connTTLSeconds()).Text()
 }
 
-// 在 epoch 匹配时删除 conn 键，返回 {userID, slot, nodeID}
-func (r *RedisRegistry) unregisterConn(ctx context.Context, connID string, epoch int64) ([]any, error) {
-	return unregisterConnScript.Run(ctx, r.cli, []string{r.connKey(connID)}, strconv.FormatInt(epoch, 10)).Slice()
+// 删除 conn 键并返回 {userID, slot, nodeID}
+func (r *RedisRegistry) unregisterConn(ctx context.Context, connID string) ([]any, error) {
+	return unregisterConnScript.Run(ctx, r.cli, []string{r.connKey(connID)}).Slice()
 }
 
 // 把清理 user 索引的命令挂到 pipeline 上，由调用方统一 Exec
@@ -298,9 +298,9 @@ func (r *RedisRegistry) unregisterUser(ctx context.Context, pipe redis.Pipeliner
 	pipe.Eval(ctx, unregisterUserLua, []string{r.userKey(userID)}, slot, connID)
 }
 
-// 在 epoch 匹配时续期 conn 键，返回 {userID, nodeID}
-func (r *RedisRegistry) renew(ctx context.Context, connID string, epoch int64) ([]any, error) {
-	return renewScript.Run(ctx, r.cli, []string{r.connKey(connID)}, strconv.FormatInt(epoch, 10), r.connTTLSeconds()).Slice()
+// 续期 conn 键，返回 {userID, nodeID}
+func (r *RedisRegistry) renew(ctx context.Context, connID string) ([]any, error) {
+	return renewScript.Run(ctx, r.cli, []string{r.connKey(connID)}, r.connTTLSeconds()).Slice()
 }
 
 // 返回 connTTL 的秒数

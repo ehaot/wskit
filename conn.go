@@ -45,8 +45,7 @@ type Conn struct {
 	// 表示 已进入关闭流程、不再接受新的发送
 	closed atomic.Bool
 
-	epoch     int64 // 抢占版本号，集群模式下检测僵尸连接
-	renewMiss int   // 连续续期未命中次数
+	renewMiss int // 连续续期未命中次数
 
 	keys sync.Map // 连接级自定义数据
 }
@@ -62,7 +61,6 @@ func newConn(h *Hub, ws *websocket.Conn, r *http.Request, userID, clientType str
 		out:        make(chan Message, h.cfg.SendQueueSize),
 		jobs:       make(chan job, h.cfg.HandlerQueueSize),
 		done:       make(chan struct{}),
-		epoch:      time.Now().UnixNano(),
 	}
 
 	// 计算连接槽位
@@ -157,7 +155,6 @@ func (c *Conn) Meta() ConnMeta {
 		ClientType: c.ClientType,
 		TabID:      c.TabID,
 		NodeID:     c.hub.nodeID,
-		Epoch:      c.epoch,
 	}
 }
 
@@ -181,7 +178,7 @@ func (c *Conn) writePump() {
 			}
 		case <-ticker.C:
 			// 集群续期
-			ok, err := c.hub.registry.Renew(context.Background(), c.ConnID, c.epoch)
+			ok, err := c.hub.registry.Renew(context.Background(), c.ConnID)
 			switch {
 			case err != nil: // 与注册表通信失败，本次无法判定，既不清零计数也不驱逐，避免瞬时抖动导致误踢
 				c.hub.logger().Warn("wskit: registry renew failed, keep connection", "err", err, "connID", c.ConnID, "userID", c.UserID)

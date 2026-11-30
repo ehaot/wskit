@@ -9,7 +9,6 @@ type ConnMeta struct {
 	ClientType string // 客户端类型
 	TabID      string // 标签页 ID
 	NodeID     string // 所在服务器节点 ID
-	Epoch      int64  // 抢占版本号（UnixNano），用于检测僵尸连接
 }
 
 // SlotKey 返回用户级唯一槽位键
@@ -28,14 +27,12 @@ type IConnRegistry interface {
 	Register(ctx context.Context, m ConnMeta) (evicted *ConnMeta, err error)
 
 	// Unregister 注销一条连接
-	//
-	// 仅当 epoch 匹配时才删除，防止误删已被新连接顶替的同键条目
-	Unregister(ctx context.Context, connID string, epoch int64) error
+	Unregister(ctx context.Context, connID string) error
 
 	// Renew 续期连接的注册信息（刷新 TTL）
 	//
 	// ok == false 且 err == nil 时该连接已不属于本连接，超过 [Config.RenewMismatchEvictAfter] 后驱逐连接
-	Renew(ctx context.Context, connID string, epoch int64) (ok bool, err error)
+	Renew(ctx context.Context, connID string) (ok bool, err error)
 
 	// LookupByUser 查找某用户的所有在线连接
 	LookupByUser(ctx context.Context, userID string) ([]ConnMeta, error)
@@ -53,8 +50,8 @@ type localRegistry struct {
 }
 
 func (r *localRegistry) Register(context.Context, ConnMeta) (*ConnMeta, error) { return nil, nil }
-func (r *localRegistry) Unregister(context.Context, string, int64) error       { return nil }
-func (r *localRegistry) Renew(context.Context, string, int64) (bool, error)    { return true, nil }
+func (r *localRegistry) Unregister(context.Context, string) error              { return nil }
+func (r *localRegistry) Renew(context.Context, string) (bool, error)           { return true, nil }
 
 func (r *localRegistry) LookupByUser(_ context.Context, userID string) ([]ConnMeta, error) {
 	conns := r.hub.pool.getByUser(userID)
