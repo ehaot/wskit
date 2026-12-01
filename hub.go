@@ -33,13 +33,14 @@ type Hub struct {
 	// clientType 解析客户端类型
 	clientType func(*http.Request) string
 
-	mu     sync.RWMutex
-	closed bool // 表示 Hub 已关闭，不再接收新连接
-	wg     sync.WaitGroup
+	wg sync.WaitGroup
 
 	registry            IConnRegistry // 集群模式下连接的注册表
 	forwarder           IForwarder    // 集群模式下消息的转发器
 	forwarderSubscribed bool          // 是否已向集群消息转发器完成订阅
+
+	mu     sync.RWMutex
+	closed bool // 表示 Hub 已关闭，不再接收新连接
 }
 
 // New 按默认配置创建 Hub 实例

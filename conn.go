@@ -14,6 +14,9 @@ import (
 
 const multiTabSeparator = "\x1f"
 
+// 所有连接共享的心跳响应内容，只读，禁止修改
+var pongPayload = []byte("PONG")
+
 // job 投递给每连接 worker 的消息
 type job struct {
 	msgType int
@@ -116,6 +119,9 @@ func (c *Conn) Send(m Message) error {
 
 // SendText 发送文本消息
 func (c *Conn) SendText(s string) error { return c.Send(Text(s)) }
+
+// SendTextRaw 以文本帧发送字节切片
+func (c *Conn) SendTextRaw(b []byte) error { return c.Send(TextRaw(b)) }
 
 // SendBinary 发送二进制消息
 func (c *Conn) SendBinary(b []byte) error { return c.Send(Binary(b)) }
@@ -247,7 +253,7 @@ func (c *Conn) readPump() {
 
 		// 客户端应用层心跳，客户端检测服务端是否存活
 		if msgType == websocket.TextMessage && string(data) == "PING" {
-			_ = c.SendText("PONG")
+			_ = c.SendTextRaw(pongPayload)
 			continue
 		}
 

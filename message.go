@@ -17,6 +17,11 @@ func Text(s string) Message {
 	return Message{Type: websocket.TextMessage, Data: []byte(s)}
 }
 
+// TextRaw 用字节切片构造一条文本消息
+func TextRaw(b []byte) Message {
+	return Message{Type: websocket.TextMessage, Data: b}
+}
+
 // Binary 构造一条二进制消息
 func Binary(b []byte) Message {
 	return Message{Type: websocket.BinaryMessage, Data: b}

@@ -84,7 +84,8 @@ func (h *Hub) SendUser(userID string, m Message) error {
 // SendMultiConn 向多个连接发送消息
 func (h *Hub) SendMultiConn(connIDs []string, m Message) error {
 	var errs []error
-	remote := make(map[string][]string)
+	var remote map[string][]string
+
 	for _, id := range connIDs {
 		if c := h.pool.get(id); c != nil {
 			if err := c.Send(m); err != nil {
@@ -102,8 +103,12 @@ func (h *Hub) SendMultiConn(connIDs []string, m Message) error {
 			errs = append(errs, ErrConnNotFound)
 			continue
 		}
+		if remote == nil {
+			remote = make(map[string][]string)
+		}
 		remote[meta.NodeID] = append(remote[meta.NodeID], meta.ConnID)
 	}
+
 	errs = append(errs, h.forwardByNode(remote, m))
 	return errors.Join(errs...)
 }
@@ -111,7 +116,8 @@ func (h *Hub) SendMultiConn(connIDs []string, m Message) error {
 // SendMultiUser 向多个用户的所有在线端发送消息
 func (h *Hub) SendMultiUser(userIDs []string, m Message) error {
 	var errs []error
-	remote := make(map[string][]string)
+	var remote map[string][]string
+
 	for _, uid := range userIDs {
 		metas, err := h.registry.LookupByUser(context.Background(), uid)
 		if err != nil {
@@ -133,9 +139,13 @@ func (h *Hub) SendMultiUser(userIDs []string, m Message) error {
 				}
 				continue
 			}
+			if remote == nil {
+				remote = make(map[string][]string)
+			}
 			remote[meta.NodeID] = append(remote[meta.NodeID], meta.ConnID)
 		}
 	}
+
 	errs = append(errs, h.forwardByNode(remote, m))
 	return errors.Join(errs...)
 }
@@ -168,6 +178,11 @@ func (h *Hub) SendAll(m Message) error {
 		return true
 	})
 
+	// 单机模式无需编码与跨节点广播，避免无谓的序列化分配
+	if _, noop := h.forwarder.(noopForwarder); noop {
+		return errors.Join(errs...)
+	}
+
 	// 2. 跨节点广播
 	payload := encodeForward(ForwardedPayload{
 		Kind:    FwdKindMessage,
@@ -183,7 +198,7 @@ func (h *Hub) SendAll(m Message) error {
 	return errors.Join(errs...)
 }
 
-// sendMeta 向一条 ConnMeta 对应的连接发送消息：本机直发或跨节点转发
+// 向一条 ConnMeta 对应的连接发送消息：本机直发或跨节点转发
 func (h *Hub) sendMeta(meta ConnMeta, m Message) error {
 	if meta.NodeID == h.nodeID {
 		// 本机连接
@@ -202,7 +217,7 @@ func (h *Hub) sendMeta(meta ConnMeta, m Message) error {
 	}))
 }
 
-// forwardByNode 按节点分组批量转发
+// 按节点分组批量转发
 func (h *Hub) forwardByNode(remote map[string][]string, m Message) error {
 	// forwardBatchSize 限制单次跨节点转发携带的连接数，避免单条 payload 过大
 	const forwardBatchSize = 512
@@ -225,7 +240,7 @@ func (h *Hub) forwardByNode(remote map[string][]string, m Message) error {
 	return errors.Join(errs...)
 }
 
-// handleForwarded 处理从其它节点转发过来的消息
+// 处理从其它节点转发过来的消息
 //
 // 收到转发消息后只在本地连接池中投递，不再二次转发
 func (h *Hub) handleForwarded(payload []byte) {
