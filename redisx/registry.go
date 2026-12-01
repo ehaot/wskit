@@ -4,7 +4,8 @@ import (
 	"context"
 	_ "embed"
 	"errors"
-	"sort"
+	"slices"
+	"strings"
 	"time"
 
 	"gitee.com/ehaot/wskit"
@@ -201,7 +202,13 @@ func (r *RedisRegistry) LookupByConnID(ctx context.Context, connID string) (wski
 	if len(h) == 0 {
 		return wskit.ConnMeta{}, false, nil
 	}
-	return metaFromHash(h), true, nil
+	return wskit.ConnMeta{
+		ConnID:     h["connId"],
+		UserID:     h["userId"],
+		ClientType: h["clientType"],
+		TabID:      h["tabId"],
+		NodeID:     h["nodeId"],
+	}, true, nil
 }
 
 // 批量取连接元数据，自动跳过已过期的连接，并返回 conn 键已失效的 connID，供调用方清理索引
@@ -229,18 +236,24 @@ func (r *RedisRegistry) metasByConnIDs(ctx context.Context, connIDs []string) ([
 			missing = append(missing, connIDs[i])
 			continue
 		}
-		out = append(out, metaFromHash(h))
+		out = append(out, wskit.ConnMeta{
+			ConnID:     h["connId"],
+			UserID:     h["userId"],
+			ClientType: h["clientType"],
+			TabID:      h["tabId"],
+			NodeID:     h["nodeId"],
+		})
 	}
 
 	// 排序以便结果稳定（同端、同槽位、同连接 ID 归一）
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].ClientType != out[j].ClientType {
-			return out[i].ClientType < out[j].ClientType
+	slices.SortFunc(out, func(a, b wskit.ConnMeta) int {
+		if c := strings.Compare(a.ClientType, b.ClientType); c != 0 {
+			return c
 		}
-		if out[i].SlotKey() != out[j].SlotKey() {
-			return out[i].SlotKey() < out[j].SlotKey()
+		if c := strings.Compare(a.TabID, b.TabID); c != 0 {
+			return c
 		}
-		return out[i].ConnID < out[j].ConnID
+		return strings.Compare(a.ConnID, b.ConnID)
 	})
 
 	return out, missing, nil
@@ -254,16 +267,6 @@ func (r *RedisRegistry) userKey(userID string) string { return r.prefix + ":user
 
 // 该节点上的 connID 集合
 func (r *RedisRegistry) nodeKey(nodeID string) string { return r.prefix + ":node:" + nodeID }
-
-func metaFromHash(h map[string]string) wskit.ConnMeta {
-	return wskit.ConnMeta{
-		ConnID:     h["connId"],
-		UserID:     h["userId"],
-		ClientType: h["clientType"],
-		TabID:      h["tabId"],
-		NodeID:     h["nodeId"],
-	}
-}
 
 // Lua 脚本以 go:embed 嵌入二进制
 var (

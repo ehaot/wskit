@@ -69,7 +69,7 @@ func (r *localRegistry) LookupByNode(_ context.Context, nodeID string) ([]ConnMe
 	if nodeID != r.hub.nodeID {
 		return nil, nil
 	}
-	var metas []ConnMeta
+	metas := make([]ConnMeta, 0, r.hub.pool.size())
 	r.hub.pool.rangeAll(func(c *Conn) bool {
 		metas = append(metas, c.meta())
 		return true
