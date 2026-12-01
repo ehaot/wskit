@@ -14,24 +14,18 @@ import (
 // Hub 是工具库的核心类型，负责升级连接、管理连接池并分发消息
 type Hub struct {
 	nodeID string // 节点ID
-
-	log Logger
-
-	cfg setting
-
+	log    Logger
+	cfg    setting
 	router *router // 消息路由表——路由数据
+	hooks  Hooks
 
 	upgrader *websocket.Upgrader
 
-	hooks Hooks
+	pool    *pool     // 本机 websocket 连接池
+	ctxPool sync.Pool // 路由上下文对象池
 
-	pool *pool
-
-	// tabID 解析浏览器标签页 ID，仅对开启多 tab 的客户端调用
-	tabID func(*http.Request) string
-
-	// clientType 解析客户端类型
-	clientType func(*http.Request) string
+	tabID      func(*http.Request) string // tabID 解析浏览器标签页 ID，仅对开启多 tab 的客户端调用
+	clientType func(*http.Request) string // clientType 解析客户端类型
 
 	wg sync.WaitGroup
 
@@ -59,6 +53,7 @@ func NewWithConfig(cfg Config) *Hub {
 		cfg:        s,
 		nodeID:     rand.Text(),
 		pool:       newPool(),
+		ctxPool:    sync.Pool{New: func() any { return new(Context) }},
 		router:     newRouter(),
 		forwarder:  noopForwarder{},
 		clientType: defaultClientType,
@@ -241,7 +236,7 @@ func (h *Hub) ConnsByUser(userID string) []*Conn { return h.pool.getByUser(userI
 // NodeID 返回当前 Hub 的节点 ID（集群模式下用于区分不同服务器）
 func (h *Hub) NodeID() string { return h.nodeID }
 
-// remove 移出连接池、关闭底层连接、关闭通知
+// 移出连接池、关闭底层连接、关闭通知
 func (h *Hub) remove(c *Conn) {
 	c.closed.Store(true)
 	h.pool.remove(c)
@@ -266,7 +261,7 @@ func (h *Hub) remove(c *Conn) {
 	h.wg.Done()
 }
 
-// invoke 执行回调事件
+// 执行回调事件
 func (h *Hub) invoke(c *Conn, name string, fn func(*Conn)) {
 	defer func() {
 		if r := recover(); r != nil {

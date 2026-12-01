@@ -23,3 +23,20 @@ func (c *Context) Bind(v any) error {
 	}
 	return json.Unmarshal(c.data, v)
 }
+
+// 从对象池取出并填充路由上下文
+func (h *Hub) getContext(c *Conn, route string, data json.RawMessage) *Context {
+	ctx := h.ctxPool.Get().(*Context)
+	ctx.Conn = c
+	ctx.route = route
+	ctx.data = data
+	return ctx
+}
+
+// 清空引用后归还
+func (h *Hub) putContext(ctx *Context) {
+	ctx.Conn = nil
+	ctx.route = ""
+	ctx.data = nil
+	h.ctxPool.Put(ctx)
+}

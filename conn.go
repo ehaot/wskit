@@ -326,7 +326,8 @@ func (c *Conn) dispatch(j job) {
 	route, data, routed := decodeEnvelope(j.data)
 	if routed {
 		if handler := c.hub.router.lookup(route); handler != nil {
-			ctx := &Context{Conn: c, route: route, data: data}
+			ctx := c.hub.getContext(c, route, data)
+			defer c.hub.putContext(ctx)
 			handler(ctx)
 			return
 		}
