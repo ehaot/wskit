@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"runtime"
 	"testing"
 	"time"
@@ -26,28 +25,19 @@ import (
 //
 // 未设置该环境变量时全部用例自动 Skip，不影响默认基准。
 
-const (
-	redisAddrEnv     = "WSKIT_BENCH_REDIS_ADDR"
-	redisPasswordEnv = "WSKIT_BENCH_REDIS_PASSWORD"
-)
-
 // newBenchRedis 连接 Redis 并准备独立 key 前缀；结束时清理本次产生的所有 key。
 func newBenchRedis(tb testing.TB, name string) (redis.UniversalClient, string) {
 	tb.Helper()
-	addr := os.Getenv(redisAddrEnv)
-	if addr == "" {
-		tb.Skipf("未设置 %s，跳过 Redis 基准（示例：%s=127.0.0.1:6379）", redisAddrEnv, redisAddrEnv)
-	}
 	cli := redis.NewClient(&redis.Options{
-		Addr:     addr,
-		Password: os.Getenv(redisPasswordEnv),
+		Addr:     "127.0.0.1:6379",
+		Password: "reids123.",
 		PoolSize: 100, // 默认 10 会先把连接池排队算进耗时
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if err := cli.Ping(ctx).Err(); err != nil {
 		_ = cli.Close()
-		tb.Skipf("Redis 不可用(%s)：%v", addr, err)
+		tb.Skipf("Redis 不可用(%s)：%v", "127.0.0.1:6379", err)
 	}
 
 	prefix := fmt.Sprintf("wskit:bench:%s:%d", name, time.Now().UnixNano())

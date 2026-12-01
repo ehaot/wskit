@@ -152,7 +152,7 @@ func startHub(tb testing.TB, cfg wskit.Config, hooks wskit.Hooks) (*wskit.Hub, s
 	}))
 	return hub, wsURL(srv.URL), func() {
 		srv.Close()
-		_ = hub.Close(nil)
+		_ = hub.Close(tb.Context())
 	}
 }
 
@@ -160,7 +160,7 @@ func dialN(tb testing.TB, url string, n int) []*websocket.Conn {
 	tb.Helper()
 	d := newDialer()
 	conns := make([]*websocket.Conn, 0, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		c, _, err := d.Dial(url, nil)
 		if err != nil {
 			tb.Fatalf("第 %d 条连接失败：%v", i, err)
@@ -175,7 +175,7 @@ func dialNWithTabs(tb testing.TB, url string, n int) []*websocket.Conn {
 	tb.Helper()
 	d := newDialer()
 	conns := make([]*websocket.Conn, 0, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		c, _, err := d.Dial(url+"?tab="+strconv.Itoa(i), nil)
 		if err != nil {
 			tb.Fatalf("第 %d 条 tab 连接失败：%v", i, err)
@@ -435,7 +435,7 @@ func BenchmarkUpgrade(b *testing.B) {
 	const perRound = 100
 	var total int64
 	var elapsed time.Duration
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		conns := make([]*websocket.Conn, 0, perRound)
 		start := time.Now()
 		for j := 0; j < perRound; j++ {
@@ -469,8 +469,7 @@ func BenchmarkConnKV(b *testing.B) {
 	cs := set.wait(b, 1, 5*time.Second)
 	c := cs[0]
 
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for i := 0; b.Loop(); i++ {
 		c.Set("k", i)
 		if v, ok := c.Get("k"); !ok || v.(int) != i {
 			b.Fatalf("连接级数据读写不一致")

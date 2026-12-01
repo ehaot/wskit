@@ -55,7 +55,7 @@ func startWskitEcho(tb testing.TB) (string, func()) {
 	}))
 	return wsURL(srv.URL), func() {
 		srv.Close()
-		_ = hub.Close(nil)
+		_ = hub.Close(tb.Context())
 	}
 }
 

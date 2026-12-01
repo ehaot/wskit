@@ -56,17 +56,27 @@ BENCH_MAX_CONNS=10000 go test -run TestMaxConnections -v -count=1
 
 ## 4. 集群模式（真实 Redis）
 
-> 集群基准已切换到 `redisx`（Redis 注册表 + Pub/Sub 转发器），原内存模拟实现已移除。
+> 集群基准基于 `redisx`（Redis 注册表 + Pub/Sub 转发器），原内存模拟实现已移除。
 >
-> 运行：`WSKIT_BENCH_REDIS_ADDR=127.0.0.1:6379 go test -run '^$' -bench 'Redis' ./bench -benchtime=1x`
+> 环境：本机 Redis（`127.0.0.1:6379`），`-benchtime=100x`。
 >
-> 本机当前未运行 Redis，本节暂无数据。结果为「框架 + go-redis 编解码 + 网络 RTT」口径，需与第 3 节本机数据分开解读。
+> 结果为「框架 + go-redis 编解码 + 网络 RTT + 客户端回显」口径，需与第 3 节本机数据分开解读。
 
 | 场景 | 用例 | msg/s | ns/msg | B/msg | allocs/msg |
 |---|---|---:|---:|---:|---:|
-| 跨节点单发 | `BenchmarkRedisClusterSendConn` | 待补 | - | - | - |
-| 按用户发送 | `BenchmarkRedisClusterSendUser` | 待补 | - | - | - |
-| 跨节点广播 | `BenchmarkRedisClusterSendAll` | 待补 | - | - | - |
+| 跨节点单发 | `BenchmarkRedisClusterSendConn` | 1,975 | 506,217 | 2,622 | 44.03 |
+| 按用户发送 | `BenchmarkRedisClusterSendUser` | 6,220 | 160,767 | 2,221 | 34.84 |
+| 跨节点广播 | `BenchmarkRedisClusterSendAll` | 69,435 | 14,402 | 586.5 | 3.29 |
+
+| 注册表操作 | 用例 | ns/op | B/op | allocs/op |
+|---|---|---:|---:|---:|
+| 注册 + 注销 | `BenchmarkRedisRegistryRegisterUnregister` | 2,449,212 | 7,041 | 95 |
+| 按连接查询 | `BenchmarkRedisRegistryLookupByConnID` | 364,160 | 726 | 18 |
+| 按用户查询 | `BenchmarkRedisRegistryLookupByUser` | 886,534 | 8,203 | 185 |
+| 续期 | `BenchmarkRedisRegistryRenew` | 1,159,153 | 1,222 | 30 |
+
+- `SendConn` 每次包含「注册表查询 + PUBLISH + 客户端回显」多次 Redis 往返，因此比走全局频道的 `SendAll` 低一个量级。
+- `-benchtime=100x` 下单次 `SendConn` 约 2s，整组约 5 分钟；日常回归建议 `-benchtime=20x`。
 
 ## 5. 并发扩展性
 
@@ -199,4 +209,5 @@ $env:BENCH_COMPARE_MAX_CONNS='5000'; go test -run TestCompareMaxConnections -v .
 - **必须加 `-run '^$'` 跑基准**：`go test -bench .` 会同时执行 `TestXxx` 容量用例，既耗时又会产生上万连接。
 - **时钟分辨率约 0.5ms**：单轮负载过小会出现 `elapsed=0`、`msg/s=+Inf`；bench 已按单轮 >10ms 设计。
 - **TIME_WAIT**：若由客户端主动关闭，每轮连接都会占用临时端口约 2 分钟。bench 统一采用「先停服务端、再关客户端」，并把最大连接数用例改为分批 `Hub.Remove` 拆除，避免端口耗尽与线程风暴。
-- **集群基准需要 Redis**：集群用例基于 `redisx`，未设置 `WSKIT_BENCH_REDIS_ADDR`（或连不上）时自动 Skip；当前实现只支持单机/主从 Redis，不支持 Redis Cluster（Lua 会跨槽）。
+- **集群基准的连接配置**：`tests/bench` 已内置本机 Redis 连接（`127.0.0.1:6379`），连不上时自动 Skip；`tests` 下的集群功能测试仍读取 `WSKIT_BENCH_REDIS_ADDR` / `WSKIT_BENCH_REDIS_PASSWORD`。当前实现只支持单机/主从 Redis，不支持 Redis Cluster（Lua 会跨槽）。
+- **规模参数**：`BENCH_MAX_CONNS`（默认 5000）、`BENCH_MEM_CONNS`（默认 1000）、`BENCH_COMPARE_MEM_CONNS`（默认 1000）、`BENCH_COMPARE_MAX_CONNS`（默认 1000）。
