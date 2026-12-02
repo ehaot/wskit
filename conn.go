@@ -164,7 +164,7 @@ func (c *Conn) meta() ConnMeta {
 	}
 }
 
-// writePump 循环向连接(客户端)写出消息
+// 循环向连接(客户端)写出消息
 func (c *Conn) writePump() {
 	ticker := time.NewTicker(c.hub.cfg.PingPeriod)
 	defer ticker.Stop()
@@ -263,7 +263,7 @@ func (c *Conn) readPump() {
 	}
 }
 
-// enqueue 把消息加入 job 队列中
+// 把消息加入 job 队列中
 func (c *Conn) enqueue(j job) bool {
 	size := int64(len(j.data))
 	limit := c.hub.cfg.HandlerQueueBytes
@@ -285,7 +285,7 @@ func (c *Conn) enqueue(j job) bool {
 	}
 }
 
-// dropSlow 按慢消费者关闭连接
+// 按慢消费者关闭连接
 func (c *Conn) dropSlow(size int64, reason string) {
 	c.hub.logger().Warn("wskit: handler queue overflow, close slow connection",
 		"connID", c.ConnID, "userID", c.UserID, "clientType", c.ClientType,
@@ -294,18 +294,21 @@ func (c *Conn) dropSlow(size int64, reason string) {
 	_ = c.CloseWithCode(CloseCodeSlowConsumer, "handler queue overflow")
 }
 
-// runWorker 消费 job 队列中的消息
+// 消费 job 队列中的消息
 func (c *Conn) runWorker() {
 	defer c.workers.Done()
 
+	limit := c.hub.cfg.HandlerQueueBytes
 	for j := range c.jobs {
 		// 出队即释放该消息占用的字节额度
-		c.queuedBytes.Add(-int64(len(j.data)))
+		if limit > 0 {
+			c.queuedBytes.Add(-int64(len(j.data)))
+		}
 		c.dispatch(j)
 	}
 }
 
-// dispatch 分发消息
+// 分发消息
 func (c *Conn) dispatch(j job) {
 	defer func() {
 		if r := recover(); r != nil {

@@ -40,13 +40,13 @@ type setting struct {
 	multiTabTypes map[string]struct{} // 允许多标签页多连接的客户端集合
 }
 
-// enabledMultiTab 判断某客户端是否开启多标签页多连接
+// 判断某客户端是否开启多标签页多连接
 func (c *setting) enabledMultiTab(clientType string) bool {
 	_, ok := c.multiTabTypes[clientType]
 	return ok
 }
 
-// resolve 把对外 [Config] 解析为内部 setting
+// 把对外 [Config] 解析为内部 setting
 func resolve(c Config) setting {
 	s := defaultSetting()
 
@@ -95,7 +95,7 @@ func resolve(c Config) setting {
 	return s
 }
 
-// defaultSetting 返回默认配置
+// 返回默认配置
 func defaultSetting() setting {
 	return setting{
 		Config: Config{
@@ -280,7 +280,7 @@ func (h *Hub) SetForwarder(f IForwarder) {
 	h.forwarderSubscribed = true
 }
 
-// defaultTabID 默认的标签页 tabID 解析方法
+// 默认的标签页 tabID 解析方法
 func defaultTabID(r *http.Request) string {
 	if v := r.URL.Query().Get("tab"); v != "" {
 		return v
@@ -288,7 +288,7 @@ func defaultTabID(r *http.Request) string {
 	return r.Header.Get("X-Tab-ID")
 }
 
-// defaultClientType 默认的客户端类型解析方法
+// 默认的客户端类型解析方法
 //
 // 默认不区分客户端类型：所有连接归为同一端，同一用户只保留一条连接
 //

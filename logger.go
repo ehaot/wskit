@@ -10,7 +10,7 @@ type Logger interface {
 	Error(msg string, args ...any)
 }
 
-// Hub.logger 返回 Hub 的日志接口，如果没有设置则返回默认的日志接口
+// 返回 Hub 的日志接口，如果没有设置则返回默认的日志接口
 func (h *Hub) logger() Logger {
 	if h.log != nil {
 		return h.log

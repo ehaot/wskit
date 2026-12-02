@@ -33,14 +33,14 @@ func (r *RedisRegistry) Register(ctx context.Context, m wskit.ConnMeta) (*wskit.
 	nk := r.nodeKey(m.NodeID)
 
 	pipe := r.cli.Pipeline()
-	pipe.HSet(ctx, ck, map[string]any{
-		"connId":     m.ConnID,
-		"userId":     m.UserID,
-		"clientType": m.ClientType,
-		"tabId":      m.TabID,
-		"slot":       m.SlotKey(),
-		"nodeId":     m.NodeID,
-	})
+	pipe.HSet(ctx, ck,
+		"connId", m.ConnID,
+		"userId", m.UserID,
+		"clientType", m.ClientType,
+		"tabId", m.TabID,
+		"slot", m.SlotKey(),
+		"nodeId", m.NodeID,
+	)
 	pipe.Expire(ctx, ck, r.connTTL)
 	pipe.SAdd(ctx, nk, m.ConnID)
 	pipe.Expire(ctx, nk, r.connTTL)

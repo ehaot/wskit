@@ -170,7 +170,7 @@ func (h *Hub) Remove(connID string) error {
 	return c.CloseWithCode(CloseCodeRemoved, "removed by server")
 }
 
-//	Close 关闭 Hub 并等待所有连接退出
+// Close 关闭 Hub 并等待所有连接退出
 //
 // ctx 控制最长等待时间：ctx 结束时返回 ctx.Err()，但连接的清理与转发器关闭仍会在后台继续完成，不会被中断
 //
@@ -227,7 +227,7 @@ func (h *Hub) ConnsByUserClient(userID, clientType string) []*Conn {
 	return h.pool.getByUserClient(userID, clientType)
 }
 
-// getByUser 返回某用户当前的所有连接
+// ConnsByUser 返回某用户当前的所有连接
 func (h *Hub) ConnsByUser(userID string) []*Conn { return h.pool.getByUser(userID) }
 
 // NodeID 返回当前 Hub 的节点 ID（集群模式下用于区分不同服务器）
