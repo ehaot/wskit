@@ -36,10 +36,11 @@ func newPool() *pool {
 	return p
 }
 
-// add 把连接放入连接池
+// 把连接放入连接池
 //
 // 已存在旧连接，则返回被顶替的旧连接，由调用方负责关闭它
 func (p *pool) add(c *Conn) (evicted *Conn) {
+	// 先处理用户槽位：先算出被顶替的旧连接并在返回时交给调用方关闭
 	if c.UserID != "" {
 		p.userMu.Lock()
 		m := p.byUser[c.UserID]
@@ -54,6 +55,7 @@ func (p *pool) add(c *Conn) (evicted *Conn) {
 		p.userMu.Unlock()
 	}
 
+	// 用户槽位处理完并释放锁后再写 ID 分片索引
 	sh := p.shardFor(c.ConnID)
 	sh.mu.Lock()
 	if _, ext := sh.conns[c.ConnID]; !ext {
@@ -65,8 +67,9 @@ func (p *pool) add(c *Conn) (evicted *Conn) {
 	return evicted
 }
 
-// remove 从连接池中移出连接
+// 从连接池中移出连接
 func (p *pool) remove(c *Conn) {
+	// 先让 ID 分片索引失效：按 ConnID 查找与投递是热路径，应尽快停止命中
 	sh := p.shardFor(c.ConnID)
 	sh.mu.Lock()
 	if _, ok := sh.conns[c.ConnID]; ok {
@@ -78,6 +81,8 @@ func (p *pool) remove(c *Conn) {
 	if c.UserID == "" {
 		return
 	}
+
+	// 再清理用户槽位
 	p.userMu.Lock()
 	if m, ok := p.byUser[c.UserID]; ok {
 		if cur, ok := m[c.slot]; ok && cur == c {
@@ -90,8 +95,7 @@ func (p *pool) remove(c *Conn) {
 	p.userMu.Unlock()
 }
 
-// get 根据 ConnID 获取连接
-// 未取到返回 nil
+// 根据 ConnID 获取连接，未取到返回 nil
 func (p *pool) get(connID string) *Conn {
 	sh := p.shardFor(connID)
 	sh.mu.RLock()
@@ -103,7 +107,7 @@ func (p *pool) get(connID string) *Conn {
 	return nil
 }
 
-// getByUser 返回某用户当前的所有连接
+// 返回某用户当前的所有连接
 func (p *pool) getByUser(userID string) []*Conn {
 	p.userMu.RLock()
 	m := p.byUser[userID]
@@ -115,7 +119,7 @@ func (p *pool) getByUser(userID string) []*Conn {
 	return out
 }
 
-// getByUserClient 返回某用户某客户端的全部连接（多 tab 时会有多条）
+// 返回某用户某客户端的全部连接（多 tab 时会有多条）
 func (p *pool) getByUserClient(userID, clientType string) []*Conn {
 	p.userMu.RLock()
 	m := p.byUser[userID]
@@ -129,10 +133,9 @@ func (p *pool) getByUserClient(userID, clientType string) []*Conn {
 	return out
 }
 
-// getConnByUserClient 返回某用户某客户端的第一条连接
+// 返回某用户某客户端的第一条连接
 //
-// 开启多 tab 时同一客户端可能有多条连接，此处返回第一条
-// 未找到时返回 nil
+// 开启多 tab 时同一客户端可能有多条连接，此处返回第一条，未找到时返回 nil
 func (p *pool) getConnByUserClient(userID, clientType string) *Conn {
 	p.userMu.RLock()
 	for _, c := range p.byUser[userID] {
@@ -145,31 +148,32 @@ func (p *pool) getConnByUserClient(userID, clientType string) *Conn {
 	return nil
 }
 
-// rangeAll 遍历全部连接
+// 遍历全部连接
 //
 // fn 返回 false 会停止遍历
 func (p *pool) rangeAll(fn func(*Conn) bool) {
+	buf := make([]*Conn, 0, 64)
 	for _, sh := range p.shards {
 		// 为了不在持有锁的情况下回调业务代码，先对每个分片做快照再遍历
 		sh.mu.RLock()
-		snapshot := make([]*Conn, 0, len(sh.conns))
 		for _, c := range sh.conns {
-			snapshot = append(snapshot, c)
+			buf = append(buf, c)
 		}
 		sh.mu.RUnlock()
 
-		for _, c := range snapshot {
+		for _, c := range buf {
 			if !fn(c) {
 				return
 			}
 		}
+		buf = buf[:0]
 	}
 }
 
-// size 返回当前连接数
+// 返回当前连接数
 func (p *pool) size() int64 { return p.n.Load() }
 
-// shardFor 用哈希函数 FNV-1a 把 ConnID 映射到分片
+// 用哈希函数 FNV-1a 把 ConnID 映射到分片
 func (p *pool) shardFor(connID string) *shard {
 	const (
 		offset64 = 14695981039346656037
