@@ -1,42 +1,29 @@
 package wskit
 
-import "sync"
-
 // Handler 路由消息的处理函数
 type Handler func(*Context)
 
 // router 路由表
-type router struct {
-	mu sync.RWMutex
-	m  map[string]Handler
-}
+type router map[string]Handler
 
 // newRouter 创建一个新的路由表
-func newRouter() *router {
-	return &router{m: make(map[string]Handler)}
+func newRouter() router {
+	return make(router)
 }
 
 // register 注册一个路由处理函数
-func (r *router) register(route string, h Handler) {
-	r.mu.Lock()
-	r.m[route] = h
-	r.mu.Unlock()
+func (r router) register(route string, h Handler) {
+	r[route] = h
 }
 
 // lookup 查找路由处理函数，未找到返回 nil
-func (r *router) lookup(route string) Handler {
-	r.mu.RLock()
-	if h, ok := r.m[route]; ok {
-		r.mu.RUnlock()
-		return h
-	}
-	r.mu.RUnlock()
-	return nil
+func (r router) lookup(route string) Handler {
+	return r[route]
 }
 
 // RouteGroup 是路由分组，注册的路由会自动加上统一前缀
 type RouteGroup struct {
-	router *router
+	router router
 	prefix string
 }
 

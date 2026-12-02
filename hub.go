@@ -16,7 +16,7 @@ type Hub struct {
 	nodeID string // 节点ID
 	log    Logger
 	cfg    setting
-	router *router // 消息路由表——路由数据
+	router router // 消息路由表——路由数据
 	hooks  Hooks
 
 	upgrader *websocket.Upgrader

@@ -5,10 +5,18 @@ import (
 	"encoding/json"
 )
 
+// rawMessage 是 json.RawMessage 的零拷贝版本
+type rawMessage []byte
+
+func (r *rawMessage) UnmarshalJSON(b []byte) error {
+	*r = b
+	return nil
+}
+
 // envelope 路由格式的顶层信封
 type envelope struct {
-	Route string          // 路由
-	Data  json.RawMessage // 数据
+	Route string     // 路由
+	Data  rawMessage // 数据
 }
 
 // 解码文本帧消息，识别消息格式
@@ -28,7 +36,7 @@ func decodeEnvelope(raw []byte) (route string, data json.RawMessage, routed bool
 	if err := json.Unmarshal(raw, &env); err != nil || env.Route == "" {
 		return "", raw, false
 	}
-	return env.Route, env.Data, true
+	return env.Route, json.RawMessage(env.Data), true
 }
 
 // 判断文本帧，是否是路由格式
