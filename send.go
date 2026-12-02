@@ -246,7 +246,7 @@ func (h *Hub) forwardByNode(remote map[string][]string, m Message) error {
 func (h *Hub) handleForwarded(payload []byte) {
 	p, err := decodeForward(payload)
 	if err != nil {
-		h.logger().Debug("wskit: failed to decode forwarded payload", "err", err)
+		h.logger().Error("wskit: failed to decode forwarded payload", "err", err)
 		return
 	}
 

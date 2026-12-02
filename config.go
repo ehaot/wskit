@@ -136,7 +136,7 @@ type Hooks struct {
 
 	// OnUnrouted 在消息包含 route 字段但路由未命中时回调
 	//
-	// 若为 nil，未命中路由的消息会被静默丢弃（仅记录 Debug 日志）
+	// 若为 nil，未命中路由的消息会被直接静默丢弃
 	OnUnrouted func(*Conn, string, json.RawMessage)
 
 	// OnError 在读写过程中发生错误时回调
@@ -148,7 +148,7 @@ func (h *Hub) SetLogger(l Logger) {
 	if l == nil {
 		return
 	}
-	if v := reflect.ValueOf(l); v.Kind() == reflect.Ptr && v.IsNil() {
+	if v := reflect.ValueOf(l); v.Kind() == reflect.Pointer && v.IsNil() {
 		return
 	}
 	h.log = l
@@ -244,7 +244,7 @@ func (h *Hub) SetNodeID(id string) {
 	old := h.nodeID
 	ctx := context.Background()
 	if err := h.forwarder.Subscribe(ctx, id, h.handleForwarded); err != nil {
-		h.logger().Error("wskit: forwarder resubscribe failed, keep old nodeID", "old", old, "new", id, "err", err)
+		h.logger().Warn("wskit: forwarder resubscribe failed, keep old nodeID", "old", old, "new", id, "err", err)
 		return
 	}
 	if err := h.forwarder.Unsubscribe(ctx, old); err != nil {

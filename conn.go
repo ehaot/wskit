@@ -334,8 +334,6 @@ func (c *Conn) dispatch(j job) {
 		// 路由未命中
 		if c.hub.hooks.OnUnrouted != nil {
 			c.hub.hooks.OnUnrouted(c, route, data)
-		} else {
-			c.hub.logger().Debug("wskit: unrouted message dropped", "route", route, "connID", c.ConnID)
 		}
 		return
 	}

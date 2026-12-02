@@ -141,9 +141,6 @@ func (h *Hub) Upgrade(w http.ResponseWriter, r *http.Request) error {
 
 	started = true
 
-	h.logger().Debug("wskit: connection established",
-		"connID", c.ConnID, "userID", userID, "clientType", clientType, "tabID", c.TabID, "remote", c.RemoteAddr(), "nodeID", h.nodeID)
-
 	return nil
 }
 
@@ -243,7 +240,7 @@ func (h *Hub) remove(c *Conn) {
 
 	// 从集群注册表注销
 	if err := h.registry.Unregister(context.Background(), c.ConnID); err != nil {
-		h.logger().Debug("wskit: registry unregister failed", "err", err, "connID", c.ConnID)
+		h.logger().Warn("wskit: registry unregister failed", "err", err, "connID", c.ConnID)
 	}
 
 	close(c.done)
@@ -256,7 +253,6 @@ func (h *Hub) remove(c *Conn) {
 	if h.hooks.OnClose != nil {
 		h.invoke(c, "OnClose", h.hooks.OnClose)
 	}
-	h.logger().Debug("wskit: connection removed", "connID", c.ConnID, "userID", c.UserID, "clientType", c.ClientType)
 
 	h.wg.Done()
 }
