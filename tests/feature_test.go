@@ -139,6 +139,7 @@ func queryClientType(r *http.Request) string {
 
 // ---------------------------------------------------------------- 握手与配置
 
+// TestFeatureOnConnAuthnReject 校验 OnConnAuthn 返回错误时握手被 401 拒绝，且连接不会计入 Hub。
 func TestFeatureOnConnAuthnReject(t *testing.T) {
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
 		OnConnAuthn: func(*http.Request) (string, error) {
@@ -159,6 +160,7 @@ func TestFeatureOnConnAuthnReject(t *testing.T) {
 	}
 }
 
+// TestFeatureCheckOriginReject 校验 Upgrader.CheckOrigin 拒绝时握手返回 403。
 func TestFeatureCheckOriginReject(t *testing.T) {
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{})
 	defer stop()
@@ -173,6 +175,7 @@ func TestFeatureCheckOriginReject(t *testing.T) {
 	}
 }
 
+// TestFeatureConnectAndCloseHooks 校验 OnConnect/OnClose 的触发时机，以及连接元信息与 ConnByID 查询。
 func TestFeatureConnectAndCloseHooks(t *testing.T) {
 	connCh := make(chan *wskit.Conn, 1)
 	closeCh := make(chan *wskit.Conn, 1)
@@ -224,6 +227,7 @@ func TestFeatureConnectAndCloseHooks(t *testing.T) {
 
 // ---------------------------------------------------------------- 消息接收
 
+// TestFeatureRawAndBinaryHooks 校验无 route 的文本帧进入 OnMessage、二进制帧进入 OnBinaryMessage，且不误入路由器。
 func TestFeatureRawAndBinaryHooks(t *testing.T) {
 	rawCh := make(chan string, 8)
 	binCh := make(chan []byte, 1)
@@ -277,6 +281,7 @@ func TestFeatureRawAndBinaryHooks(t *testing.T) {
 	}
 }
 
+// TestFeatureRouterBindAndGroup 校验路由注册、Group 前缀拼接、Context.Bind 解析与 SendJSON 回包。
 func TestFeatureRouterBindAndGroup(t *testing.T) {
 	var rawHits atomic.Int64
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
@@ -325,6 +330,7 @@ func TestFeatureRouterBindAndGroup(t *testing.T) {
 	}
 }
 
+// TestFeatureUnrouted 校验带 route 但未注册的消息回调 OnUnrouted，并原样携带 route 与 data。
 func TestFeatureUnrouted(t *testing.T) {
 	type hit struct {
 		route string
@@ -359,6 +365,7 @@ func TestFeatureUnrouted(t *testing.T) {
 	}
 }
 
+// TestFeatureAppHeartbeat 校验应用层文本 "PING" 被拦截并回 "PONG"（不进入 OnMessage），二进制 "PING" 则不拦截。
 func TestFeatureAppHeartbeat(t *testing.T) {
 	rawCh := make(chan string, 1)
 	binCh := make(chan string, 1)
@@ -399,6 +406,7 @@ func TestFeatureAppHeartbeat(t *testing.T) {
 
 // ---------------------------------------------------------------- 连接管理
 
+// TestFeatureConnKV 校验连接级自定义数据的 Set/Get/Del 读写与删除语义。
 func TestFeatureConnKV(t *testing.T) {
 	connCh := make(chan *wskit.Conn, 1)
 	_, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
@@ -478,6 +486,7 @@ func TestFeatureConnSendFormats(t *testing.T) {
 	}
 }
 
+// TestFeatureRemove 校验 Hub.Remove 主动移除连接（关闭码 4001），目标不存在时返回 ErrConnNotFound。
 func TestFeatureRemove(t *testing.T) {
 	connCh := make(chan *wskit.Conn, 1)
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
@@ -503,6 +512,7 @@ func TestFeatureRemove(t *testing.T) {
 	}
 }
 
+// TestFeatureHubCloseAndIdempotent 校验 Hub.Close 关闭全部连接（1001）、关闭后拒绝新连接，且重复调用幂等。
 func TestFeatureHubCloseAndIdempotent(t *testing.T) {
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{})
 	defer stop()
@@ -526,6 +536,7 @@ func TestFeatureHubCloseAndIdempotent(t *testing.T) {
 	}
 }
 
+// TestFeatureSendAfterClose 校验连接关闭后 Send 返回 ErrConnClosed，且客户端收到预期关闭码。
 func TestFeatureSendAfterClose(t *testing.T) {
 	connCh := make(chan *wskit.Conn, 1)
 	_, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
@@ -552,6 +563,7 @@ func TestFeatureSendAfterClose(t *testing.T) {
 
 // ---------------------------------------------------------------- 多端与多 tab
 
+// TestFeatureMultiTab 校验开启多 tab 后同一用户同一端可按不同 TabID 并存多条连接，并能按用户/端查询。
 func TestFeatureMultiTab(t *testing.T) {
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
 		OnConnAuthn: testAuth,
@@ -606,6 +618,7 @@ func TestFeatureCustomTabID(t *testing.T) {
 	}
 }
 
+// TestFeatureSingleConnEviction 校验未开启多 tab 时，同用户同端的新连接会顶替旧连接（关闭码 4000）。
 func TestFeatureSingleConnEviction(t *testing.T) {
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
 		OnConnAuthn: testAuth,
@@ -622,6 +635,7 @@ func TestFeatureSingleConnEviction(t *testing.T) {
 
 // ---------------------------------------------------------------- 发送 API
 
+// TestFeatureSendAPIs 校验 SendUser/SendUserClient/SendConn/SendMultiConn/SendMultiUser/SendFilter/SendAll 的投递范围。
 func TestFeatureSendAPIs(t *testing.T) {
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
 		OnConnAuthn: testAuth,
@@ -711,6 +725,7 @@ func TestFeatureSendAPIs(t *testing.T) {
 	expectNoMessage(t, u2web, 150*time.Millisecond)
 }
 
+// TestFeatureSendNotFound 校验各发送 API 在目标不存在时返回 ErrConnNotFound。
 func TestFeatureSendNotFound(t *testing.T) {
 	hub, _, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{})
 	defer stop()
@@ -731,6 +746,7 @@ func TestFeatureSendNotFound(t *testing.T) {
 
 // ---------------------------------------------------------------- 保护机制
 
+// TestFeatureSlowConsumer 校验 handler 队列积压超限时按慢消费者（关闭码 4003）断开连接。
 func TestFeatureSlowConsumer(t *testing.T) {
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
@@ -772,6 +788,7 @@ func TestFeatureSlowConsumer(t *testing.T) {
 	expectCloseCodeOneOf(t, ws, wskit.CloseCodeSlowConsumer, websocket.CloseAbnormalClosure)
 }
 
+// TestFeatureReadLimit 校验单条消息超过 ReadLimit 时连接以 1009（消息过大）关闭。
 func TestFeatureReadLimit(t *testing.T) {
 	_, url, stop := startHub(t, wskit.Config{
 		ReadDeadline: 10 * time.Second,
@@ -786,6 +803,7 @@ func TestFeatureReadLimit(t *testing.T) {
 	expectCloseCode(t, ws, websocket.CloseMessageTooBig)
 }
 
+// TestFeatureHandlerConcurrency 校验同一连接的多条消息可按 HandlerConcurrency 配置并发处理。
 func TestFeatureHandlerConcurrency(t *testing.T) {
 	const n = 4
 	hub, url, stop := startHub(t, wskit.Config{
@@ -828,6 +846,7 @@ func TestFeatureHandlerConcurrency(t *testing.T) {
 	handled.Wait()
 }
 
+// TestFeatureHandlerPanicRecovered 校验 handler 中的 panic 被捕获后，连接仍能继续处理后续消息。
 func TestFeatureHandlerPanicRecovered(t *testing.T) {
 	hub, url, stop := startHub(t, wskit.Config{
 		ReadDeadline:       10 * time.Second,

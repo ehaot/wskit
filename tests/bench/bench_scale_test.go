@@ -86,9 +86,10 @@ func measureMemory(t *testing.T, n int, start func() (string, func())) {
 	runtime.ReadMemStats(&after)
 	g1 := runtime.NumGoroutine()
 
-	heapKB := float64(after.HeapAlloc-before.HeapAlloc) / 1024
-	stackKB := float64(after.StackInuse-before.StackInuse) / 1024
-	sysKB := float64(after.Sys-before.Sys) / 1024
+	// MemStats 字段是无符号的，GC 后可能变小，先转成有符号再算差值
+	heapKB := float64(int64(after.HeapAlloc)-int64(before.HeapAlloc)) / 1024
+	stackKB := float64(int64(after.StackInuse)-int64(before.StackInuse)) / 1024
+	sysKB := float64(int64(after.Sys)-int64(before.Sys)) / 1024
 	t.Logf("%d 连接：HeapAlloc +%.1f KB（%.2f KB/连接），StackInuse +%.1f KB（%.2f KB/连接），Sys +%.1f KB，协程 +%d（%.2f/连接）",
 		n, heapKB, heapKB/float64(n), stackKB, stackKB/float64(n), sysKB, g1-g0, float64(g1-g0)/float64(n))
 }
