@@ -271,7 +271,7 @@ func (c *Conn) readPump() {
 		}
 
 		// 客户端应用层心跳，客户端检测服务端是否存活
-		if msgType == websocket.TextMessage && string(data) == "PING" {
+		if msgType == websocket.TextMessage && len(data) == 4 && string(data) == "PING" {
 			_ = c.SendTextRaw(pongPayload)
 			continue
 		}

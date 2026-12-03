@@ -152,6 +152,9 @@ func (p *pool) getConnByUserClient(userID, clientType string) *Conn {
 //
 // fn 返回 false 会停止遍历
 func (p *pool) rangeAll(fn func(*Conn) bool) {
+	if p.n.Load() == 0 {
+		return
+	}
 	buf := make([]*Conn, 0, 64)
 	for _, sh := range p.shards {
 		// 为了不在持有锁的情况下回调业务代码，先对每个分片做快照再遍历

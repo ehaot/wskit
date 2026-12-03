@@ -225,10 +225,13 @@ func (h *Hub) ConnByID(connID string) *Conn { return h.pool.get(connID) }
 // 只包含本节点连接；返回后连接可能已经被关闭，可用 [Conn.IsClosed] 判断
 func (h *Hub) Conns() []*Conn {
 	conns := make([]*Conn, 0, int(h.pool.size()))
-	h.pool.rangeAll(func(c *Conn) bool {
-		conns = append(conns, c)
-		return true
-	})
+	for _, sh := range h.pool.shards {
+		sh.mu.RLock()
+		for _, c := range sh.conns {
+			conns = append(conns, c)
+		}
+		sh.mu.RUnlock()
+	}
 	return conns
 }
 
@@ -282,6 +285,11 @@ func (h *Hub) SendConn(connID string, m Message) error {
 //
 // 开启多 tab 时该客户端可能同时存在多条连接(每个标签页一条)，全部都会收到
 func (h *Hub) SendUserClient(userID, clientType string, m Message) error {
+	if _, ok := h.registry.(*localRegistry); ok {
+		conns := h.pool.getByUserClient(userID, clientType)
+		return h.sendLocalConns(conns, m)
+	}
+
 	metas, err := h.registry.LookupByUser(context.Background(), userID)
 	if err != nil {
 		return err
@@ -306,6 +314,11 @@ func (h *Hub) SendUserClient(userID, clientType string, m Message) error {
 
 // SendUser 向某用户的所有在线端发送消息(多端同时在线时都会收到)
 func (h *Hub) SendUser(userID string, m Message) error {
+	if _, ok := h.registry.(*localRegistry); ok {
+		conns := h.pool.getByUser(userID)
+		return h.sendLocalConns(conns, m)
+	}
+
 	metas, err := h.registry.LookupByUser(context.Background(), userID)
 	if err != nil {
 		return err
@@ -457,6 +470,20 @@ func (h *Hub) sendMeta(meta ConnMeta, m Message) error {
 		MsgType: m.Type,
 		Data:    m.Data,
 	}))
+}
+
+// 向本地连接发送消息
+func (h *Hub) sendLocalConns(conns []*Conn, m Message) error {
+	if len(conns) == 0 {
+		return ErrConnNotFound
+	}
+	var errs []error
+	for _, c := range conns {
+		if err := c.Send(m); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // 移出连接池、关闭底层连接、关闭通知
