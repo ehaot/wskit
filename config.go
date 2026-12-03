@@ -16,8 +16,6 @@ import (
 //   - n == 0  使用默认值(零值即「未设置」)
 //   - n == -1 禁用该特性，仅 [HandlerQueueBytes] 与 [RenewMismatchEvictAfter] 支持；其余字段负值同样回退默认值
 type Config struct {
-	ReadBufferSize     int           // WebSocket 读缓冲区大小，默认 1024 字节
-	WriteBufferSize    int           // WebSocket 写缓冲区大小，默认 1024 字节
 	ReadLimit          int64         // 单条消息字节上限，默认 512 KiB，超限则关闭连接
 	PingPeriod         time.Duration // 服务端主动发送 PING 的周期，默认 30s，必须小于 readDeadline
 	ReadDeadline       time.Duration // 单次读超时/网络断开检测，默认 60s，此时间内未收到任何帧则关闭连接
@@ -50,12 +48,6 @@ func (c *setting) enabledMultiTab(clientType string) bool {
 func resolve(c Config) setting {
 	s := defaultSetting()
 
-	if c.ReadBufferSize > 0 {
-		s.ReadBufferSize = c.ReadBufferSize
-	}
-	if c.WriteBufferSize > 0 {
-		s.WriteBufferSize = c.WriteBufferSize
-	}
 	if c.ReadLimit > 0 {
 		s.ReadLimit = c.ReadLimit
 	}
@@ -99,8 +91,6 @@ func resolve(c Config) setting {
 func defaultSetting() setting {
 	return setting{
 		Config: Config{
-			ReadBufferSize:   1024,
-			WriteBufferSize:  1024,
 			ReadLimit:        512 * 1024,
 			ReadDeadline:     60 * time.Second,
 			PingPeriod:       30 * time.Second,
@@ -196,13 +186,6 @@ func (h *Hub) SetClientType(fn func(*http.Request) string) {
 func (h *Hub) SetTabID(fn func(*http.Request) string) {
 	if fn != nil {
 		h.tabID = fn
-	}
-}
-
-// SetCheckOrigin 设置握手时的 Origin 校验函数
-func (h *Hub) SetCheckOrigin(fn func(r *http.Request) bool) {
-	if fn != nil {
-		h.upgrader.CheckOrigin = fn
 	}
 }
 

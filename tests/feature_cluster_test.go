@@ -69,8 +69,8 @@ func TestFeatureClusterCrossNodeSend(t *testing.T) {
 		metas, err := pA.Registry.LookupByUser(ctx, "u2")
 		return err == nil && len(metas) == 1
 	})
-	b1ID := hubB.ConnByUserClient("u1", "app").ConnID
-	b2ID := hubB.ConnByUserClient("u2", "web").ConnID
+	b1ID := hubB.ConnByUserClient("u1", "app").ConnID()
+	b2ID := hubB.ConnByUserClient("u2", "web").ConnID()
 
 	// 1. 跨节点单发
 	if err := hubA.SendConn(b1ID, wskit.Text("m1")); err != nil {

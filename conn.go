@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 )
@@ -25,28 +26,23 @@ type job struct {
 
 // Conn 表示一条已建立的 WebSocket 连接
 type Conn struct {
-	ConnID     string        // 连接的唯一标识
-	UserID     string        // 连接所属用户，匿名连接为空
-	ClientType string        // 客户端类型
-	TabID      string        // 浏览器标签页标识
-	Request    *http.Request // 升级前的 HTTP 请求
+	connID     string
+	userID     string
+	clientType string
+	tabID      string
+	slot       string // 同一用户下的唯一槽位键
 
-	slot string // 同一用户下的唯一槽位键
+	Request *http.Request // 升级前的 HTTP 请求
+	ws      *websocket.Conn
+	hub     *Hub
 
-	ws  *websocket.Conn
-	hub *Hub
-
-	// 待写出的消息队列，容量取自 [Config.SendQueueSize]
-	out chan Message
-
+	out         chan Message   // 待写出的消息队列，容量取自 [Config.SendQueueSize]
 	jobs        chan job       // 待处理的客户端消息队列，容量取自 [Config.HandlerQueueSize]
 	workers     sync.WaitGroup // 消费 jobs 队列的工作组，容量取自 [Config.HandlerConcurrency]
 	queuedBytes atomic.Int64   // 记录 jobs 中尚未处理的消息累计字节数，用于按字节上限判定慢消费者，上限为 [Config.HandlerQueueBytes]
 
-	// 表示 物理拆除已开始，此时关闭帧已经写出
-	done chan struct{}
-	// 表示 已进入关闭流程、不再接受新的发送
-	closed atomic.Bool
+	done   chan struct{} // 表示 物理拆除已开始，此时关闭帧已经写出
+	closed atomic.Bool   // 表示 已进入关闭流程、不再接受新的发送
 
 	renewMiss int // 连续续期未命中次数
 
@@ -55,9 +51,9 @@ type Conn struct {
 
 func newConn(h *Hub, ws *websocket.Conn, r *http.Request, userID, clientType string) *Conn {
 	c := &Conn{
-		ConnID:     rand.Text(),
-		UserID:     userID,
-		ClientType: clientType,
+		connID:     rand.Text(),
+		userID:     userID,
+		clientType: clientType,
 		Request:    r,
 		hub:        h,
 		ws:         ws,
@@ -67,15 +63,27 @@ func newConn(h *Hub, ws *websocket.Conn, r *http.Request, userID, clientType str
 	}
 
 	// 计算连接槽位
-	c.slot = c.ClientType
-	if h.cfg.enabledMultiTab(c.ClientType) {
-		if c.TabID = h.tabID(r); c.TabID != "" {
-			c.slot = c.ClientType + multiTabSeparator + c.TabID
+	c.slot = c.clientType
+	if h.cfg.enabledMultiTab(c.clientType) {
+		if c.tabID = h.tabID(r); c.tabID != "" {
+			c.slot = c.clientType + multiTabSeparator + c.tabID
 		}
 	}
 
 	return c
 }
+
+// ConnID 返回连接的唯一标识
+func (c *Conn) ConnID() string { return c.connID }
+
+// UserID 返回连接所属用户，匿名连接为空
+func (c *Conn) UserID() string { return c.userID }
+
+// ClientType 返回客户端类型
+func (c *Conn) ClientType() string { return c.clientType }
+
+// TabID 返回浏览器标签页标识
+func (c *Conn) TabID() string { return c.tabID }
 
 // IsClosed 返回连接是否已关闭
 func (c *Conn) IsClosed() bool { return c.closed.Load() }
@@ -143,6 +151,17 @@ func (c *Conn) CloseWithCode(code int, text string) error {
 	if !c.closed.CompareAndSwap(false, true) {
 		return nil
 	}
+
+	// 关闭帧 payload 上限 125 字节，超长会导致控制帧写出失败，客户端收到 1006 而非预期关闭码
+	const maxReason = 123
+	if len(text) > maxReason {
+		text = text[:maxReason]
+		// 截断点可能落在多字节字符中间，向前回退到最近的合法边界
+		for len(text) > 0 && !utf8.ValidString(text) {
+			text = text[:len(text)-1]
+		}
+	}
+
 	payload := websocket.FormatCloseMessage(code, text)
 	select {
 	case c.out <- Message{Type: websocket.CloseMessage, Data: payload}:
@@ -154,12 +173,12 @@ func (c *Conn) CloseWithCode(code int, text string) error {
 }
 
 // Meta 返回连接在集群中的位置信息快照
-func (c *Conn) meta() ConnMeta {
+func (c *Conn) Meta() ConnMeta {
 	return ConnMeta{
-		ConnID:     c.ConnID,
-		UserID:     c.UserID,
-		ClientType: c.ClientType,
-		TabID:      c.TabID,
+		ConnID:     c.connID,
+		UserID:     c.userID,
+		ClientType: c.clientType,
+		TabID:      c.tabID,
 		NodeID:     c.hub.nodeID,
 	}
 }
@@ -184,17 +203,17 @@ func (c *Conn) writePump() {
 			}
 		case <-ticker.C:
 			// 集群续期
-			ok, err := c.hub.registry.Renew(context.Background(), c.ConnID)
+			ok, err := c.hub.registry.Renew(context.Background(), c.connID)
 			switch {
 			case err != nil: // 与注册表通信失败，本次无法判定，既不清零计数也不驱逐，避免瞬时抖动导致误踢
-				c.hub.logger().Warn("wskit: registry renew failed, keep connection", "err", err, "connID", c.ConnID, "userID", c.UserID)
+				c.hub.logger().Warn("wskit: registry renew failed, keep connection", "err", err, "connID", c.connID, "userID", c.userID)
 			case ok: // 仍归本连接，清零连续未命中计数
 				c.renewMiss = 0
 			default:
 				c.renewMiss++
 				if n := c.hub.cfg.RenewMismatchEvictAfter; n > 0 && c.renewMiss >= n {
 					c.hub.logger().Info("wskit: evict zombie connection after renew misses",
-						"connID", c.ConnID, "userID", c.UserID, "clientType", c.ClientType, "misses", c.renewMiss)
+						"connID", c.connID, "userID", c.userID, "clientType", c.clientType, "misses", c.renewMiss)
 
 					if !c.closed.CompareAndSwap(false, true) {
 						return // 已由其它路径发起关闭时无需重复写帧，直接退出
@@ -288,7 +307,7 @@ func (c *Conn) enqueue(j job) bool {
 // 按慢消费者关闭连接
 func (c *Conn) dropSlow(size int64, reason string) {
 	c.hub.logger().Warn("wskit: handler queue overflow, close slow connection",
-		"connID", c.ConnID, "userID", c.UserID, "clientType", c.ClientType,
+		"connID", c.connID, "userID", c.userID, "clientType", c.clientType,
 		"reason", reason, "messageSize", size, "queueSize", c.hub.cfg.HandlerQueueSize, "queueBytes", c.hub.cfg.HandlerQueueBytes)
 
 	_ = c.CloseWithCode(CloseCodeSlowConsumer, "handler queue overflow")
@@ -313,7 +332,7 @@ func (c *Conn) dispatch(j job) {
 	defer func() {
 		if r := recover(); r != nil {
 			c.hub.logger().Error("wskit: panic in handler",
-				"connID", c.ConnID, "userID", c.UserID, "clientType", c.ClientType, "panic", r, "stack", string(debug.Stack()))
+				"connID", c.connID, "userID", c.userID, "clientType", c.clientType, "panic", r, "stack", string(debug.Stack()))
 		}
 	}()
 

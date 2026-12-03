@@ -60,7 +60,7 @@ func (r *localRegistry) LookupByUser(_ context.Context, userID string) ([]ConnMe
 	}
 	metas := make([]ConnMeta, 0, len(conns))
 	for _, c := range conns {
-		metas = append(metas, c.meta())
+		metas = append(metas, c.Meta())
 	}
 	return metas, nil
 }
@@ -71,7 +71,7 @@ func (r *localRegistry) LookupByNode(_ context.Context, nodeID string) ([]ConnMe
 	}
 	metas := make([]ConnMeta, 0, r.hub.pool.size())
 	r.hub.pool.rangeAll(func(c *Conn) bool {
-		metas = append(metas, c.meta())
+		metas = append(metas, c.Meta())
 		return true
 	})
 	return metas, nil
@@ -82,5 +82,5 @@ func (r *localRegistry) LookupByConnID(_ context.Context, connID string) (ConnMe
 	if c == nil {
 		return ConnMeta{}, false, nil
 	}
-	return c.meta(), true, nil
+	return c.Meta(), true, nil
 }

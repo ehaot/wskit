@@ -162,7 +162,7 @@ func TestFeatureOnConnAuthnReject(t *testing.T) {
 func TestFeatureCheckOriginReject(t *testing.T) {
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{})
 	defer stop()
-	hub.SetCheckOrigin(func(*http.Request) bool { return false })
+	hub.Upgrader.CheckOrigin = func(*http.Request) bool { return false }
 
 	_, resp, err := newDialer().Dial(url, nil)
 	if err == nil {
@@ -203,13 +203,13 @@ func TestFeatureConnectAndCloseHooks(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("OnConnect 未回调")
 	}
-	if got.UserID != "u1" || got.ClientType != "web" {
-		t.Fatalf("meta = user:%q client:%q", got.UserID, got.ClientType)
+	if got.UserID() != "u1" || got.ClientType() != "web" {
+		t.Fatalf("meta = user:%q client:%q", got.UserID(), got.ClientType())
 	}
-	if got.ConnID == "" || got.Request == nil || got.IsClosed() {
-		t.Fatalf("conn 基本信息异常: id=%q req=%v closed=%v", got.ConnID, got.Request, got.IsClosed())
+	if got.ConnID() == "" || got.Request == nil || got.IsClosed() {
+		t.Fatalf("conn 基本信息异常: id=%q req=%v closed=%v", got.ConnID(), got.Request, got.IsClosed())
 	}
-	if conn := hub.ConnByID(got.ConnID); conn == nil || conn != got {
+	if conn := hub.ConnByID(got.ConnID()); conn == nil || conn != got {
 		t.Fatal("ConnByID 未返回同一连接")
 	}
 
@@ -493,7 +493,7 @@ func TestFeatureRemove(t *testing.T) {
 		t.Fatal("未获取到连接")
 	}
 
-	if err := hub.Remove(c.ConnID); err != nil {
+	if err := hub.Remove(c.ConnID()); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 	expectCloseCode(t, ws, wskit.CloseCodeRemoved)
@@ -570,7 +570,7 @@ func TestFeatureMultiTab(t *testing.T) {
 	if got := hub.ConnsByUser("u1"); len(got) != 2 {
 		t.Fatalf("ConnsByUser = %d, want 2", len(got))
 	}
-	if c := hub.ConnByUserClient("u1", "web"); c == nil || c.TabID == "" {
+	if c := hub.ConnByUserClient("u1", "web"); c == nil || c.TabID() == "" {
 		t.Fatalf("ConnByUserClient = %v", c)
 	}
 }
@@ -599,7 +599,7 @@ func TestFeatureCustomTabID(t *testing.T) {
 	waitCond(t, 3*time.Second, func() bool { return hub.Count() == 2 })
 	tabs := make(map[string]bool)
 	for _, c := range hub.ConnsByUserClient("u1", "web") {
-		tabs[c.TabID] = true
+		tabs[c.TabID()] = true
 	}
 	if !tabs["h1"] || !tabs["h2"] {
 		t.Fatalf("TabID = %v, want h1/h2", tabs)
@@ -634,8 +634,8 @@ func TestFeatureSendAPIs(t *testing.T) {
 	defer teardown(stop, []*websocket.Conn{u1web, u1app, u2web})
 
 	waitCond(t, 3*time.Second, func() bool { return hub.Count() == 3 })
-	u1appID := hub.ConnByUserClient("u1", "app").ConnID
-	u2webID := hub.ConnByUserClient("u2", "web").ConnID
+	u1appID := hub.ConnByUserClient("u1", "app").ConnID()
+	u2webID := hub.ConnByUserClient("u2", "web").ConnID()
 
 	// 1. SendUser：u1 的两端都收到
 	if err := hub.SendUser("u1", wskit.Text("m1")); err != nil {
@@ -687,7 +687,7 @@ func TestFeatureSendAPIs(t *testing.T) {
 
 	// 6. SendFilter：只有 app 端收到
 	if err := hub.SendFilter(wskit.Text("m6"), func(c *wskit.Conn) bool {
-		return c.ClientType == "app"
+		return c.ClientType() == "app"
 	}); err != nil {
 		t.Fatalf("SendFilter: %v", err)
 	}

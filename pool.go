@@ -41,12 +41,12 @@ func newPool() *pool {
 // 已存在旧连接，则返回被顶替的旧连接，由调用方负责关闭它
 func (p *pool) add(c *Conn) (evicted *Conn) {
 	// 先处理用户槽位：先算出被顶替的旧连接并在返回时交给调用方关闭
-	if c.UserID != "" {
+	if c.userID != "" {
 		p.userMu.Lock()
-		m := p.byUser[c.UserID]
+		m := p.byUser[c.userID]
 		if m == nil {
 			m = make(map[string]*Conn)
-			p.byUser[c.UserID] = m
+			p.byUser[c.userID] = m
 		}
 		if old := m[c.slot]; old != nil && old != c {
 			evicted = old
@@ -56,12 +56,12 @@ func (p *pool) add(c *Conn) (evicted *Conn) {
 	}
 
 	// 用户槽位处理完并释放锁后再写 ID 分片索引
-	sh := p.shardFor(c.ConnID)
+	sh := p.shardFor(c.connID)
 	sh.mu.Lock()
-	if _, ext := sh.conns[c.ConnID]; !ext {
+	if _, ext := sh.conns[c.connID]; !ext {
 		p.n.Add(1)
 	}
-	sh.conns[c.ConnID] = c
+	sh.conns[c.connID] = c
 	sh.mu.Unlock()
 
 	return evicted
@@ -70,25 +70,25 @@ func (p *pool) add(c *Conn) (evicted *Conn) {
 // 从连接池中移出连接
 func (p *pool) remove(c *Conn) {
 	// 先让 ID 分片索引失效：按 ConnID 查找与投递是热路径，应尽快停止命中
-	sh := p.shardFor(c.ConnID)
+	sh := p.shardFor(c.connID)
 	sh.mu.Lock()
-	if _, ok := sh.conns[c.ConnID]; ok {
-		delete(sh.conns, c.ConnID)
+	if _, ok := sh.conns[c.connID]; ok {
+		delete(sh.conns, c.connID)
 		p.n.Add(-1)
 	}
 	sh.mu.Unlock()
 
-	if c.UserID == "" {
+	if c.userID == "" {
 		return
 	}
 
 	// 再清理用户槽位
 	p.userMu.Lock()
-	if m, ok := p.byUser[c.UserID]; ok {
+	if m, ok := p.byUser[c.userID]; ok {
 		if cur, ok := m[c.slot]; ok && cur == c {
 			delete(m, c.slot)
 			if len(m) == 0 {
-				delete(p.byUser, c.UserID)
+				delete(p.byUser, c.userID)
 			}
 		}
 	}
@@ -125,7 +125,7 @@ func (p *pool) getByUserClient(userID, clientType string) []*Conn {
 	m := p.byUser[userID]
 	out := make([]*Conn, 0, len(m))
 	for _, c := range m {
-		if c.ClientType == clientType {
+		if c.clientType == clientType {
 			out = append(out, c)
 		}
 	}
@@ -139,7 +139,7 @@ func (p *pool) getByUserClient(userID, clientType string) []*Conn {
 func (p *pool) getConnByUserClient(userID, clientType string) *Conn {
 	p.userMu.RLock()
 	for _, c := range p.byUser[userID] {
-		if c.ClientType == clientType {
+		if c.clientType == clientType {
 			p.userMu.RUnlock()
 			return c
 		}

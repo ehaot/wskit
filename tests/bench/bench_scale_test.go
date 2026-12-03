@@ -173,7 +173,7 @@ func TestMaxConnections(t *testing.T) {
 	for i := 0; i < len(sconns); i += 500 {
 		end := min(i+500, len(sconns))
 		for _, c := range sconns[i:end] {
-			_ = hub.Remove(c.ConnID)
+			_ = hub.Remove(c.ConnID())
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

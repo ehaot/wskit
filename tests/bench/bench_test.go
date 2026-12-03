@@ -349,7 +349,7 @@ func runSend(b *testing.B, kind sendKind, conns int) {
 	sconns := set.wait(b, conns, 10*time.Second)
 	ids := make([]string, len(sconns))
 	for i, c := range sconns {
-		ids[i] = c.ConnID
+		ids[i] = c.ConnID()
 	}
 
 	// 单轮调用次数与每次调用产生的消息数

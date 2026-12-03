@@ -3,6 +3,7 @@ package wskit
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"net/http"
 	"runtime/debug"
@@ -19,7 +20,7 @@ type Hub struct {
 	router router // 消息路由表——路由数据
 	hooks  Hooks
 
-	upgrader *websocket.Upgrader
+	Upgrader *websocket.Upgrader
 
 	pool    *pool     // 本机 websocket 连接池
 	ctxPool sync.Pool // 路由上下文对象池
@@ -58,9 +59,10 @@ func NewWithConfig(cfg Config) *Hub {
 		forwarder:  noopForwarder{},
 		clientType: defaultClientType,
 		tabID:      defaultTabID,
-		upgrader: &websocket.Upgrader{
-			ReadBufferSize:  s.ReadBufferSize,
-			WriteBufferSize: s.WriteBufferSize,
+		Upgrader: &websocket.Upgrader{
+			ReadBufferSize:    1024,
+			WriteBufferSize:   1024,
+			EnableCompression: true,
 		},
 	}
 
@@ -100,7 +102,7 @@ func (h *Hub) Upgrade(w http.ResponseWriter, r *http.Request) error {
 
 	clientType := h.clientType(r)
 
-	wsConn, err := h.upgrader.Upgrade(w, r, nil)
+	wsConn, err := h.Upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return err // gorilla 内部已写出错误响应，所以直接返回
 	}
@@ -109,21 +111,21 @@ func (h *Hub) Upgrade(w http.ResponseWriter, r *http.Request) error {
 
 	if evicted := h.pool.add(c); evicted != nil {
 		h.logger().Info("wskit: evict local duplicate connection",
-			"userID", userID, "clientType", clientType, "tabID", c.TabID, "oldConnID", evicted.ConnID, "newConnID", c.ConnID)
+			"userID", userID, "clientType", clientType, "tabID", c.tabID, "oldConnID", evicted.connID, "newConnID", c.connID)
 
 		_ = evicted.CloseWithCode(CloseCodeReplaced, "replaced by a newer connection")
 	}
 
 	// 注册到集群连接注册表，获取被顶替的旧连接
-	if evictedMeta, err := h.registry.Register(context.Background(), c.meta()); err != nil {
-		h.logger().Error("wskit: registry register failed", "err", err, "connID", c.ConnID)
-	} else if evictedMeta != nil && evictedMeta.NodeID != h.nodeID && evictedMeta.ConnID != c.ConnID {
+	if evictedMeta, err := h.registry.Register(context.Background(), c.Meta()); err != nil {
+		h.logger().Error("wskit: registry register failed", "err", err, "connID", c.connID)
+	} else if evictedMeta != nil && evictedMeta.NodeID != h.nodeID && evictedMeta.ConnID != c.connID {
 		// 旧连接在另一台机器上，转发 kick 让对方关闭它
 		h.logger().Info("wskit: kick remote zombie connection",
-			"oldConnID", evictedMeta.ConnID, "oldNodeID", evictedMeta.NodeID, "newConnID", c.ConnID, "userID", userID, "clientType", clientType)
+			"oldConnID", evictedMeta.ConnID, "oldNodeID", evictedMeta.NodeID, "newConnID", c.connID, "userID", userID, "clientType", clientType)
 
-		_ = h.forwarder.Publish(context.Background(), evictedMeta.NodeID, encodeForward(ForwardedPayload{
-			Kind:   FwdKindKick,
+		_ = h.forwarder.Publish(context.Background(), evictedMeta.NodeID, encodeForward(forwardedPayload{
+			Kind:   fwdKindKick,
 			ConnID: evictedMeta.ConnID,
 			Reason: "replaced by a newer connection",
 		}))
@@ -212,8 +214,23 @@ func (h *Hub) Close(ctx context.Context) error {
 // Count 返回当前连接数
 func (h *Hub) Count() int64 { return h.pool.size() }
 
+// NodeID 返回当前 Hub 的节点 ID（集群模式下用于区分不同服务器）
+func (h *Hub) NodeID() string { return h.nodeID }
+
 // ConnByID 按连接 ID 取连接，未找到时返回 nil
 func (h *Hub) ConnByID(connID string) *Conn { return h.pool.get(connID) }
+
+// Conns 返回本机连接池中所有连接的快照
+//
+// 只包含本节点连接；返回后连接可能已经被关闭，可用 [Conn.IsClosed] 判断
+func (h *Hub) Conns() []*Conn {
+	conns := make([]*Conn, 0, int(h.pool.size()))
+	h.pool.rangeAll(func(c *Conn) bool {
+		conns = append(conns, c)
+		return true
+	})
+	return conns
+}
 
 // ConnByUserClient 返回某用户某客户端的第一条连接
 //
@@ -230,8 +247,217 @@ func (h *Hub) ConnsByUserClient(userID, clientType string) []*Conn {
 // ConnsByUser 返回某用户当前的所有连接
 func (h *Hub) ConnsByUser(userID string) []*Conn { return h.pool.getByUser(userID) }
 
-// NodeID 返回当前 Hub 的节点 ID（集群模式下用于区分不同服务器）
-func (h *Hub) NodeID() string { return h.nodeID }
+// SendConn 向单个连接发送消息
+//
+// 先查本机连接池，找不到再查 registry 定位目标节点并转发
+func (h *Hub) SendConn(connID string, m Message) error {
+	// 1. 本机直发
+	if c := h.pool.get(connID); c != nil {
+		return c.Send(m)
+	}
+
+	// 2. 查 registry 定位目标节点
+	meta, ok, err := h.registry.LookupByConnID(context.Background(), connID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrConnNotFound
+	}
+	if meta.NodeID == h.nodeID {
+		// 注册在本机但连接池没有——竞态，刚关闭的竞态，视为已断开
+		return ErrConnNotFound
+	}
+
+	// 3. 转发到目标节点
+	return h.forwarder.Publish(context.Background(), meta.NodeID, encodeForward(forwardedPayload{
+		Kind:    fwdKindMessage,
+		ConnID:  connID,
+		MsgType: m.Type,
+		Data:    m.Data,
+	}))
+}
+
+// SendUserClient 向某用户某客户端的所有连接发送消息
+//
+// 开启多 tab 时该客户端可能同时存在多条连接(每个标签页一条)，全部都会收到
+func (h *Hub) SendUserClient(userID, clientType string, m Message) error {
+	metas, err := h.registry.LookupByUser(context.Background(), userID)
+	if err != nil {
+		return err
+	}
+
+	var errs []error
+	matched := 0
+	for _, meta := range metas {
+		if meta.ClientType != clientType {
+			continue
+		}
+		matched++
+		if err := h.sendMeta(meta, m); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if matched == 0 {
+		return ErrConnNotFound
+	}
+	return errors.Join(errs...)
+}
+
+// SendUser 向某用户的所有在线端发送消息(多端同时在线时都会收到)
+func (h *Hub) SendUser(userID string, m Message) error {
+	metas, err := h.registry.LookupByUser(context.Background(), userID)
+	if err != nil {
+		return err
+	}
+	if len(metas) == 0 {
+		return ErrConnNotFound
+	}
+
+	var errs []error
+	for _, meta := range metas {
+		if err := h.sendMeta(meta, m); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// SendMultiConn 向多个连接发送消息
+func (h *Hub) SendMultiConn(connIDs []string, m Message) error {
+	var errs []error
+	var remote map[string][]string
+
+	for _, id := range connIDs {
+		if c := h.pool.get(id); c != nil {
+			if err := c.Send(m); err != nil {
+				errs = append(errs, err)
+			}
+			continue
+		}
+		meta, ok, err := h.registry.LookupByConnID(context.Background(), id)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if !ok || meta.NodeID == h.nodeID {
+			// 注册表无记录，或注册在本机却不在连接池，刚关闭的竞态，视为已断开
+			errs = append(errs, ErrConnNotFound)
+			continue
+		}
+		if remote == nil {
+			remote = make(map[string][]string)
+		}
+		remote[meta.NodeID] = append(remote[meta.NodeID], meta.ConnID)
+	}
+
+	errs = append(errs, h.forwardByNode(remote, m))
+	return errors.Join(errs...)
+}
+
+// SendMultiUser 向多个用户的所有在线端发送消息
+func (h *Hub) SendMultiUser(userIDs []string, m Message) error {
+	var errs []error
+	var remote map[string][]string
+
+	for _, uid := range userIDs {
+		metas, err := h.registry.LookupByUser(context.Background(), uid)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if len(metas) == 0 {
+			errs = append(errs, ErrConnNotFound)
+			continue
+		}
+		for _, meta := range metas {
+			if meta.NodeID == h.nodeID {
+				if c := h.pool.get(meta.ConnID); c != nil {
+					if err := c.Send(m); err != nil {
+						errs = append(errs, err)
+					}
+				} else {
+					errs = append(errs, ErrConnNotFound)
+				}
+				continue
+			}
+			if remote == nil {
+				remote = make(map[string][]string)
+			}
+			remote[meta.NodeID] = append(remote[meta.NodeID], meta.ConnID)
+		}
+	}
+
+	errs = append(errs, h.forwardByNode(remote, m))
+	return errors.Join(errs...)
+}
+
+// SendFilter 向本机满足条件的连接发送消息
+func (h *Hub) SendFilter(m Message, pred func(*Conn) bool) error {
+	var errs []error
+	h.pool.rangeAll(func(c *Conn) bool {
+		if pred == nil || pred(c) {
+			if err := c.Send(m); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		return true
+	})
+	return errors.Join(errs...)
+}
+
+// SendAll 向集群所有连接广播消息
+//
+// 先向本机所有连接投递，再通过 IForwarder 广播到其它节点
+func (h *Hub) SendAll(m Message) error {
+	var errs []error
+
+	// 1. 本机广播
+	h.pool.rangeAll(func(c *Conn) bool {
+		if err := c.Send(m); err != nil {
+			errs = append(errs, err)
+		}
+		return true
+	})
+
+	// 单机模式无需编码与跨节点广播，避免无谓的序列化分配
+	if _, noop := h.forwarder.(noopForwarder); noop {
+		return errors.Join(errs...)
+	}
+
+	// 2. 跨节点广播
+	payload := encodeForward(forwardedPayload{
+		Kind:    fwdKindMessage,
+		All:     true,
+		Origin:  h.nodeID,
+		MsgType: m.Type,
+		Data:    m.Data,
+	})
+	if err := h.forwarder.Broadcast(context.Background(), payload); err != nil {
+		errs = append(errs, err)
+	}
+
+	return errors.Join(errs...)
+}
+
+// 向一条 ConnMeta 对应的连接发送消息：本机直发或跨节点转发
+func (h *Hub) sendMeta(meta ConnMeta, m Message) error {
+	if meta.NodeID == h.nodeID {
+		// 本机连接
+		if c := h.pool.get(meta.ConnID); c != nil {
+			return c.Send(m)
+		}
+		return ErrConnNotFound
+	}
+
+	// 跨节点转发
+	return h.forwarder.Publish(context.Background(), meta.NodeID, encodeForward(forwardedPayload{
+		Kind:    fwdKindMessage,
+		ConnID:  meta.ConnID,
+		MsgType: m.Type,
+		Data:    m.Data,
+	}))
+}
 
 // 移出连接池、关闭底层连接、关闭通知
 func (h *Hub) remove(c *Conn) {
@@ -239,8 +465,8 @@ func (h *Hub) remove(c *Conn) {
 	h.pool.remove(c)
 
 	// 从集群注册表注销
-	if err := h.registry.Unregister(context.Background(), c.ConnID); err != nil {
-		h.logger().Warn("wskit: registry unregister failed", "err", err, "connID", c.ConnID)
+	if err := h.registry.Unregister(context.Background(), c.connID); err != nil {
+		h.logger().Warn("wskit: registry unregister failed", "err", err, "connID", c.connID)
 	}
 
 	close(c.done)
@@ -262,7 +488,7 @@ func (h *Hub) invoke(c *Conn, name string, fn func(*Conn)) {
 	defer func() {
 		if r := recover(); r != nil {
 			h.logger().Error("wskit: panic in callback",
-				"callback", name, "connID", c.ConnID, "userID", c.UserID, "panic", r, "stack", string(debug.Stack()))
+				"callback", name, "connID", c.connID, "userID", c.userID, "panic", r, "stack", string(debug.Stack()))
 
 			h.reportError(c, fmt.Errorf("wskit: panic in %s: %v", name, r))
 		}

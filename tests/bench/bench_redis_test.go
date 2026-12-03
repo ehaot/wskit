@@ -131,7 +131,7 @@ func runRedisClusterSend(b *testing.B, kind redisSendKind) {
 	cb := setB.wait(b, perNode, 10*time.Second)
 	ids := make([]string, len(cb))
 	for i, c := range cb {
-		ids[i] = c.ConnID
+		ids[i] = c.ConnID()
 	}
 
 	// 确认注册表在 Redis 中可见，避免把"没注册成功"误测成"发送很快"
