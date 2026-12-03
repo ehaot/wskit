@@ -1,11 +1,11 @@
-module gitee.com/ehaot/wskit/redisx
+module github.com/ehaot/wskit/redisx
 
 go 1.26.5
 
-replace gitee.com/ehaot/wskit => ../
+replace github.com/ehaot/wskit => ../
 
 require (
-	gitee.com/ehaot/wskit v0.0.0-00010101000000-000000000000
+	github.com/ehaot/wskit v0.0.0-00010101000000-000000000000
 	github.com/redis/go-redis/v9 v9.23.0
 )
 

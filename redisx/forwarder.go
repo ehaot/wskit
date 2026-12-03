@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"gitee.com/ehaot/wskit"
+	"github.com/ehaot/wskit"
 	"github.com/redis/go-redis/v9"
 )
 

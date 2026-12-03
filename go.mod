@@ -1,4 +1,4 @@
-module gitee.com/ehaot/wskit
+module github.com/ehaot/wskit
 
 go 1.26.5
 

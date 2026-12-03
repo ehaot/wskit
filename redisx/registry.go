@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"gitee.com/ehaot/wskit"
+	"github.com/ehaot/wskit"
 	"github.com/redis/go-redis/v9"
 )
 

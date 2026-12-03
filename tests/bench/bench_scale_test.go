@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	wskit "gitee.com/ehaot/wskit"
+	wskit "github.com/ehaot/wskit"
 	"github.com/gorilla/websocket"
 )
 

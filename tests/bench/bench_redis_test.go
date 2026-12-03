@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	wskit "gitee.com/ehaot/wskit"
-	"gitee.com/ehaot/wskit/redisx"
+	wskit "github.com/ehaot/wskit"
+	"github.com/ehaot/wskit/redisx"
 	"github.com/gorilla/websocket"
 	"github.com/redis/go-redis/v9"
 )
