@@ -15,7 +15,7 @@ import (
 // Hub 是工具库的核心类型，负责升级连接、管理连接池并分发消息
 type Hub struct {
 	nodeID string // 节点ID
-	log    Logger
+	log    ILogger
 	cfg    setting
 	router router // 消息路由表——路由数据
 	hooks  Hooks

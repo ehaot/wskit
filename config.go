@@ -134,7 +134,7 @@ type Hooks struct {
 }
 
 // SetLogger 注入日志器
-func (h *Hub) SetLogger(l Logger) {
+func (h *Hub) SetLogger(l ILogger) {
 	if l == nil {
 		return
 	}
