@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>wskit 单机示例</title>
+    <style>
+      :root {
+        --bg: #0d1117;
+        --panel: #161b22;
+        --border: #30363d;
+        --text: #e6edf3;
+        --muted: #8b949e;
+        --accent: #2f81f7;
+        --green: #3fb950;
+        --red: #f85149;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+      }
+      body {
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        background: var(--bg);
+        color: var(--text);
+        font:
+          14px/1.5 ui-sans-serif,
+          system-ui,
+          -apple-system,
+          "Segoe UI",
+          "Microsoft YaHei",
+          sans-serif;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+        padding: 10px 14px;
+        background: var(--panel);
+        border-bottom: 1px solid var(--border);
+      }
+      h1 {
+        font-size: 15px;
+        margin: 0 8px 0 0;
+        font-weight: 600;
+      }
+      .badge {
+        padding: 2px 10px;
+        border-radius: 999px;
+        font-size: 12px;
+      }
+      .badge.online {
+        background: rgba(63, 185, 80, 0.15);
+        color: var(--green);
+        border: 1px solid rgba(63, 185, 80, 0.4);
+      }
+      .badge.offline {
+        background: rgba(139, 148, 158, 0.12);
+        color: var(--muted);
+        border: 1px solid var(--border);
+      }
+      .spacer {
+        flex: 1;
+      }
+      label {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      input {
+        background: #0d1117;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        color: var(--text);
+        padding: 6px 8px;
+        font: inherit;
+        font-size: 13px;
+        outline: none;
+      }
+      input:focus {
+        border-color: var(--accent);
+      }
+      button {
+        background: #21262d;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 6px 12px;
+        font: inherit;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      button:hover:not(:disabled) {
+        border-color: var(--muted);
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      button.primary {
+        background: #1f6feb;
+        border-color: #1f6feb;
+      }
+      button.primary:hover:not(:disabled) {
+        background: #388bfd;
+      }
+      main {
+        flex: 1;
+        overflow-y: auto;
+        padding: 14px;
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+        font-size: 12.5px;
+      }
+      .line {
+        display: flex;
+        gap: 10px;
+        padding: 3px 0;
+        border-bottom: 1px dashed rgba(48, 54, 61, 0.5);
+      }
+      .time {
+        color: var(--muted);
+        flex: none;
+      }
+      .body {
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
+      .line.in .body {
+        color: #79c0ff;
+      }
+      .line.out .body {
+        color: #7ee787;
+      }
+      .line.error .body {
+        color: var(--red);
+      }
+      .line.ok .body {
+        color: var(--green);
+      }
+      .line.info .body {
+        color: var(--muted);
+      }
+      footer {
+        display: flex;
+        gap: 8px;
+        padding: 10px 14px;
+        background: var(--panel);
+        border-top: 1px solid var(--border);
+        flex-wrap: wrap;
+      }
+      footer input#text {
+        flex: 1;
+        min-width: 160px;
+      }
+      footer input#to {
+        width: 120px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>wskit 单机示例</h1>
+      <span id="status" class="badge offline">未连接</span>
+      <div class="spacer"></div>
+      <label
+        >地址 <input id="addr" value="ws://127.0.0.1:8080/ws" size="28"
+      /></label>
+      <label>用户 <input id="user" value="alice" size="9" /></label>
+      <label>token <input id="token" value="demo" size="6" /></label>
+      <button id="btn-connect" class="primary">连接</button>
+      <button id="btn-disconnect" disabled>断开</button>
+    </header>
+
+    <main id="log"></main>
+
+    <footer>
+      <input id="text" placeholder="输入消息，回车发送广播" />
+      <button id="btn-send" class="primary">广播</button>
+      <input id="to" placeholder="对方用户 ID" />
+      <button id="btn-private">私聊</button>
+      <button id="btn-me">我的连接</button>
+      <button id="btn-clear">清空日志</button>
+    </footer>
+
+    <script>
+      const $ = (id) => document.getElementById(id);
+      let ws = null;
+
+      // 默认连接当前页面所在服务端，便于直接打开页面使用
+      if (location.host) {
+        $("addr").value =
+          (location.protocol === "https:" ? "wss://" : "ws://") +
+          location.host +
+          "/ws";
+      }
+
+      function setStatus(online, text) {
+        const el = $("status");
+        el.textContent = text;
+        el.className = "badge " + (online ? "online" : "offline");
+      }
+
+      function log(text, kind = "info") {
+        const box = $("log");
+        const line = document.createElement("div");
+        line.className = "line " + kind;
+        const time = document.createElement("span");
+        time.className = "time";
+        time.textContent = new Date().toLocaleTimeString();
+        const body = document.createElement("span");
+        body.className = "body";
+        body.textContent = text;
+        line.append(time, body);
+        box.appendChild(line);
+        box.scrollTop = box.scrollHeight;
+      }
+
+      function pretty(data) {
+        try {
+          return JSON.stringify(JSON.parse(data), null, 2);
+        } catch {
+          return data;
+        }
+      }
+
+      function connect() {
+        if (
+          ws &&
+          (ws.readyState === WebSocket.OPEN ||
+            ws.readyState === WebSocket.CONNECTING)
+        )
+          return;
+        const user = $("user").value.trim();
+        if (!user) {
+          log("请先填写用户 ID", "error");
+          return;
+        }
+
+        let url;
+        try {
+          url = new URL($("addr").value.trim());
+          url.searchParams.set("user", user);
+          url.searchParams.set("token", $("token").value.trim());
+        } catch (e) {
+          log("地址不合法: " + e.message, "error");
+          return;
+        }
+
+        log("正在连接 " + url);
+        ws = new WebSocket(url);
+
+        ws.onopen = () => {
+          setStatus(true, "已连接");
+          $("btn-connect").disabled = true;
+          $("btn-disconnect").disabled = false;
+          log("连接成功，可以开始收发消息", "ok");
+        };
+        ws.onmessage = (e) => log("← " + pretty(e.data), "in");
+        ws.onerror = () => log("连接出错，请确认服务端已启动", "error");
+        ws.onclose = (e) => {
+          setStatus(false, "未连接");
+          $("btn-connect").disabled = false;
+          $("btn-disconnect").disabled = true;
+          log(
+            "连接已关闭 code=" +
+              e.code +
+              (e.reason ? " reason=" + e.reason : ""),
+            "error",
+          );
+          ws = null;
+        };
+      }
+
+      function sendRoute(route, data) {
+        if (!ws || ws.readyState !== WebSocket.OPEN) {
+          log("尚未连接", "error");
+          return false;
+        }
+        const msg = data === undefined ? { route } : { route, data };
+        ws.send(JSON.stringify(msg));
+        log("→ " + JSON.stringify(msg), "out");
+        return true;
+      }
+
+      $("btn-connect").onclick = connect;
+      $("btn-disconnect").onclick = () =>
+        ws && ws.close(1000, "客户端主动断开");
+
+      $("btn-send").onclick = () => {
+        const text = $("text").value.trim();
+        if (text && sendRoute("/chat/send", { text })) $("text").value = "";
+      };
+      $("btn-private").onclick = () => {
+        const to = $("to").value.trim();
+        const text = $("text").value.trim();
+        if (!to) {
+          log("请填写对方用户 ID", "error");
+          return;
+        }
+        if (text && sendRoute("/chat/private", { to, text }))
+          $("text").value = "";
+      };
+      $("btn-me").onclick = () => sendRoute("/chat/me");
+      $("btn-clear").onclick = () => {
+        $("log").innerHTML = "";
+      };
+      $("text").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") $("btn-send").click();
+      });
+
+      log(
+        "填写用户 ID 后点击「连接」开始对接；多开几个标签页换用户 ID 即可互相聊天",
+      );
+    </script>
+  </body>
+</html>
