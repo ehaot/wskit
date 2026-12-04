@@ -1,0 +1,120 @@
+﻿# 基线基准日志 (commit d46c5d0)
+时间: 2026-12-04 00:42:26
+
+== recv + send: benchtime=1x count=3 ==
+goos: windows
+goarch: amd64
+pkg: gitee.com/ehaot/wskit/tests/bench
+cpu: 13th Gen Intel(R) Core(TM) i5-13500
+BenchmarkRecvRawText-20         	       1	 136463100 ns/op	       572.0 B/msg	         3.011 allocs/msg	    285949 msg/s	      3497 ns/msg
+BenchmarkRecvRawText-20         	       1	 127662100 ns/op	       569.1 B/msg	         3.007 allocs/msg	    304562 msg/s	      3283 ns/msg
+BenchmarkRecvRawText-20         	       1	 125587200 ns/op	       569.0 B/msg	         3.007 allocs/msg	    296836 msg/s	      3369 ns/msg
+BenchmarkRecvRawJSON-20         	       1	 125464900 ns/op	       769.7 B/msg	         6.016 allocs/msg	    296965 msg/s	      3367 ns/msg
+BenchmarkRecvRawJSON-20         	       1	 120905200 ns/op	       768.9 B/msg	         6.007 allocs/msg	    305522 msg/s	      3273 ns/msg
+BenchmarkRecvRawJSON-20         	       1	 130639700 ns/op	       768.7 B/msg	         6.006 allocs/msg	    294560 msg/s	      3395 ns/msg
+BenchmarkRecvRouted-20          	       1	 131718200 ns/op	       969.1 B/msg	        11.01 allocs/msg	    288538 msg/s	      3466 ns/msg
+BenchmarkRecvRouted-20          	       1	 135187900 ns/op	       968.8 B/msg	        11.01 allocs/msg	    288037 msg/s	      3472 ns/msg
+BenchmarkRecvRouted-20          	       1	 127805900 ns/op	       968.7 B/msg	        11.01 allocs/msg	    296215 msg/s	      3376 ns/msg
+BenchmarkRecvBinary-20          	       1	 124341400 ns/op	       568.6 B/msg	         3.006 allocs/msg	    309888 msg/s	      3227 ns/msg
+BenchmarkRecvBinary-20          	       1	 123137100 ns/op	       568.4 B/msg	         3.006 allocs/msg	    306022 msg/s	      3268 ns/msg
+BenchmarkRecvBinary-20          	       1	 120346500 ns/op	       568.4 B/msg	         3.006 allocs/msg	    306086 msg/s	      3267 ns/msg
+BenchmarkRecvRoutedSlow-20      	       1	  35308500 ns/op	       976.8 B/msg	        11.08 allocs/msg	     55705 msg/s	     17952 ns/msg
+BenchmarkRecvRoutedSlow-20      	       1	  40146700 ns/op	       975.6 B/msg	        11.06 allocs/msg	     53124 msg/s	     18824 ns/msg
+BenchmarkRecvRoutedSlow-20      	       1	  35746000 ns/op	       972.3 B/msg	        11.05 allocs/msg	     52615 msg/s	     19006 ns/msg
+BenchmarkSendConn-20            	       1	  32194900 ns/op	       521.4 B/msg	         2.018 allocs/msg	    294206 msg/s	      3399 ns/msg
+BenchmarkSendConn-20            	       1	  31921300 ns/op	       521.5 B/msg	         2.021 allocs/msg	    301803 msg/s	      3313 ns/msg
+BenchmarkSendConn-20            	       1	  31180200 ns/op	       522.1 B/msg	         2.021 allocs/msg	    324594 msg/s	      3081 ns/msg
+BenchmarkSendAll-20             	       1	  38754300 ns/op	       529.1 B/msg	         2.089 allocs/msg	    300722 msg/s	      3325 ns/msg
+BenchmarkSendAll-20             	       1	  39683600 ns/op	       528.4 B/msg	         2.076 allocs/msg	    321540 msg/s	      3110 ns/msg
+BenchmarkSendAll-20             	       1	  40167000 ns/op	       528.4 B/msg	         2.076 allocs/msg	    327093 msg/s	      3057 ns/msg
+BenchmarkSendUserMultiTab-20    	       1	  41717500 ns/op	       612.9 B/msg	         2.075 allocs/msg	    310711 msg/s	      3218 ns/msg
+BenchmarkSendUserMultiTab-20    	       1	  35057600 ns/op	       612.9 B/msg	         2.075 allocs/msg	    325859 msg/s	      3069 ns/msg
+BenchmarkSendUserMultiTab-20    	       1	  41862000 ns/op	       613.0 B/msg	         2.076 allocs/msg	    330319 msg/s	      3027 ns/msg
+BenchmarkSendMultiConn-20       	       1	  43051700 ns/op	       521.4 B/msg	         2.043 allocs/msg	    312717 msg/s	      3198 ns/msg
+BenchmarkSendMultiConn-20       	       1	  36805100 ns/op	       521.5 B/msg	         2.044 allocs/msg	    318792 msg/s	      3137 ns/msg
+BenchmarkSendMultiConn-20       	       1	  37246700 ns/op	       521.4 B/msg	         2.044 allocs/msg	    328613 msg/s	      3043 ns/msg
+PASS
+ok  	gitee.com/ehaot/wskit/tests/bench	2.365s
+exit=0
+
+== upgrade: benchtime=1x count=3 ==
+goos: windows
+goarch: amd64
+pkg: gitee.com/ehaot/wskit/tests/bench
+cpu: 13th Gen Intel(R) Core(TM) i5-13500
+BenchmarkUpgrade-20    	       1	  40726700 ns/op	      2917 conn/s	    342832 ns/conn	 4387496 B/op	   17452 allocs/op
+BenchmarkUpgrade-20    	       1	  45271800 ns/op	      2792 conn/s	    358155 ns/conn	 4073664 B/op	   16402 allocs/op
+BenchmarkUpgrade-20    	       1	  40477500 ns/op	      3040 conn/s	    328938 ns/conn	 4011000 B/op	   16302 allocs/op
+PASS
+ok  	gitee.com/ehaot/wskit/tests/bench	0.360s
+exit=0
+
+== conn kv: benchtime=100000x count=3 ==
+goos: windows
+goarch: amd64
+pkg: gitee.com/ehaot/wskit/tests/bench
+cpu: 13th Gen Intel(R) Core(TM) i5-13500
+BenchmarkConnKV-20    	  100000	       111.3 ns/op	      71 B/op	       2 allocs/op
+BenchmarkConnKV-20    	  100000	        79.64 ns/op	      72 B/op	       2 allocs/op
+BenchmarkConnKV-20    	  100000	        82.12 ns/op	      71 B/op	       2 allocs/op
+PASS
+ok  	gitee.com/ehaot/wskit/tests/bench	0.256s
+exit=0
+
+== memory per connection: BENCH_MEM_CONNS=1000 ==
+=== RUN   TestMemoryPerConnection
+=== RUN   TestMemoryPerConnection/bare
+    bench_scale_test.go:119: 1000 连接：HeapAlloc +12710.6 KB（12.71 KB/连接），StackInuse +8000.0 KB（8.00 KB/连接），Sys +28560.0 KB，协程 +1000（1.00/连接）
+=== RUN   TestMemoryPerConnection/wskit-default
+    bench_scale_test.go:119: 1000 连接：HeapAlloc +23145.9 KB（23.15 KB/连接），StackInuse +44224.0 KB（44.22 KB/连接），Sys +62280.0 KB，协程 +5984（5.98/连接）
+=== RUN   TestMemoryPerConnection/wskit-lowqueue
+    bench_scale_test.go:119: 1000 连接：HeapAlloc +10463.3 KB（10.46 KB/连接），StackInuse +13984.0 KB（13.98 KB/连接），Sys +0.0 KB，协程 +3000（3.00/连接）
+--- PASS: TestMemoryPerConnection (1.55s)
+    --- PASS: TestMemoryPerConnection/bare (0.48s)
+    --- PASS: TestMemoryPerConnection/wskit-default (0.54s)
+    --- PASS: TestMemoryPerConnection/wskit-lowqueue (0.53s)
+PASS
+ok  	gitee.com/ehaot/wskit/tests/bench	1.784s
+exit=0
+
+== redis registry: benchtime=100x count=3 ==
+goos: windows
+goarch: amd64
+pkg: gitee.com/ehaot/wskit/tests/bench
+cpu: 13th Gen Intel(R) Core(TM) i5-13500
+BenchmarkRedisRegistryRegisterUnregister-20    	     100	   1268624 ns/op	    7036 B/op	      94 allocs/op
+BenchmarkRedisRegistryRegisterUnregister-20    	     100	   1103917 ns/op	    7036 B/op	      94 allocs/op
+BenchmarkRedisRegistryRegisterUnregister-20    	     100	   1215021 ns/op	    7038 B/op	      94 allocs/op
+BenchmarkRedisRegistryLookupByConnID-20        	     100	    251487 ns/op	     726 B/op	      18 allocs/op
+BenchmarkRedisRegistryLookupByConnID-20        	     100	    265575 ns/op	     726 B/op	      18 allocs/op
+BenchmarkRedisRegistryLookupByConnID-20        	     100	    251083 ns/op	     726 B/op	      18 allocs/op
+BenchmarkRedisRegistryLookupByUser-20          	     100	    603042 ns/op	    8202 B/op	     185 allocs/op
+BenchmarkRedisRegistryLookupByUser-20          	     100	    663414 ns/op	    8204 B/op	     185 allocs/op
+BenchmarkRedisRegistryLookupByUser-20          	     100	    590223 ns/op	    8203 B/op	     185 allocs/op
+BenchmarkRedisRegistryRenew-20                 	     100	    562072 ns/op	    1225 B/op	      30 allocs/op
+BenchmarkRedisRegistryRenew-20                 	     100	    630015 ns/op	    1222 B/op	      30 allocs/op
+BenchmarkRedisRegistryRenew-20                 	     100	    537405 ns/op	    1222 B/op	      30 allocs/op
+PASS
+ok  	gitee.com/ehaot/wskit/tests/bench	1.293s
+exit=0
+
+== redis registry (go-redis v9.22.0 对齐): benchtime=100x count=3 ==
+goos: windows
+goarch: amd64
+pkg: gitee.com/ehaot/wskit/tests/bench
+cpu: 13th Gen Intel(R) Core(TM) i5-13500
+BenchmarkRedisRegistryRegisterUnregister-20    	     100	   1192843 ns/op	    4331 B/op	      93 allocs/op
+BenchmarkRedisRegistryRegisterUnregister-20    	     100	   1085134 ns/op	    4330 B/op	      93 allocs/op
+BenchmarkRedisRegistryRegisterUnregister-20    	     100	   1069915 ns/op	    4330 B/op	      93 allocs/op
+BenchmarkRedisRegistryLookupByConnID-20        	     100	    321029 ns/op	     726 B/op	      18 allocs/op
+BenchmarkRedisRegistryLookupByConnID-20        	     100	    305366 ns/op	     726 B/op	      18 allocs/op
+BenchmarkRedisRegistryLookupByConnID-20        	     100	    266437 ns/op	     726 B/op	      18 allocs/op
+BenchmarkRedisRegistryLookupByUser-20          	     100	    660166 ns/op	    8200 B/op	     185 allocs/op
+BenchmarkRedisRegistryLookupByUser-20          	     100	    666228 ns/op	    8203 B/op	     185 allocs/op
+BenchmarkRedisRegistryLookupByUser-20          	     100	    617541 ns/op	    8204 B/op	     185 allocs/op
+BenchmarkRedisRegistryRenew-20                 	     100	    597127 ns/op	    1223 B/op	      30 allocs/op
+BenchmarkRedisRegistryRenew-20                 	     100	    606175 ns/op	    1222 B/op	      30 allocs/op
+BenchmarkRedisRegistryRenew-20                 	     100	    599982 ns/op	    1222 B/op	      30 allocs/op
+PASS
+ok  	gitee.com/ehaot/wskit/tests/bench	1.859s
+exit=0

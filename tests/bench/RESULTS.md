@@ -1,6 +1,8 @@
 # wskit 基准测试结果
 
 > 数据由 `tests/bench/` 下用例实测得到，可复现。所有结论只代表本机、同进程压测口径。
+>
+> 优化前后（`d46c5d0` → 当前）的关键指标对比见 [RESULTS_COMPARE.md](RESULTS_COMPARE.md)。
 
 ## 1. 环境与测试参数
 
