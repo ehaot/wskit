@@ -247,6 +247,92 @@ func TestFeatureRedisRegistryRenewAnonymous(t *testing.T) {
 	}
 }
 
+// TestFeatureRedisRegistryRenewHealMissingKey 覆盖用户索引整键丢失后的自愈：
+// Renew 应补写回本连接槽位并恢复 TTL，LookupByUser 能重新查到该连接。
+func TestFeatureRedisRegistryRenewHealMissingKey(t *testing.T) {
+	cli, prefix := newTestRedis(t)
+	ctx := context.Background()
+	ttl := 5 * time.Second
+	reg := redisx.NewRegistry(cli, redisx.WithKeyPrefix(prefix), redisx.WithConnTTL(ttl))
+
+	meta := wskit.ConnMeta{ConnID: "c1", UserID: "u1", ClientType: "web", NodeID: "n1"}
+	mustRegister(t, ctx, reg, meta)
+	if err := cli.Del(ctx, prefix+":user:u1").Err(); err != nil {
+		t.Fatalf("del user key: %v", err)
+	}
+
+	if ok, err := reg.Renew(ctx, meta); err != nil || !ok {
+		t.Fatalf("索引整键丢失自愈 = %v, %v; want true, nil", ok, err)
+	}
+
+	if v, err := cli.HGet(ctx, prefix+":user:u1", meta.SlotKey()).Result(); err != nil || v != meta.ConnID {
+		t.Fatalf("自愈后槽位 = %q, err = %v; want %q", v, err, meta.ConnID)
+	}
+	keyTTL, err := cli.TTL(ctx, prefix+":user:u1").Result()
+	if err != nil {
+		t.Fatalf("TTL: %v", err)
+	}
+	if keyTTL <= 0 || keyTTL > ttl {
+		t.Fatalf("自愈后 userKey TTL = %v, want (0, %v]", keyTTL, ttl)
+	}
+	if metas, err := reg.LookupByUser(ctx, "u1"); err != nil || len(metas) != 1 || metas[0].ConnID != meta.ConnID {
+		t.Fatalf("自愈后 LookupByUser = %+v, err = %v", metas, err)
+	}
+}
+
+// TestFeatureRedisRegistryRenewHealMissingSlot 覆盖仅丢失本连接槽位的情况：
+// 自愈只补回本槽位，同用户其它槽位保持不变。
+func TestFeatureRedisRegistryRenewHealMissingSlot(t *testing.T) {
+	cli, prefix := newTestRedis(t)
+	ctx := context.Background()
+	reg := redisx.NewRegistry(cli, redisx.WithKeyPrefix(prefix), redisx.WithConnTTL(5*time.Second))
+
+	web := wskit.ConnMeta{ConnID: "c1", UserID: "u1", ClientType: "web", NodeID: "n1"}
+	app := wskit.ConnMeta{ConnID: "c2", UserID: "u1", ClientType: "app", NodeID: "n1"}
+	mustRegister(t, ctx, reg, web)
+	mustRegister(t, ctx, reg, app)
+
+	// 只删除 web 槽位，模拟该字段丢失而整键与其它槽位仍在
+	if err := cli.HDel(ctx, prefix+":user:u1", web.SlotKey()).Err(); err != nil {
+		t.Fatalf("hdel web slot: %v", err)
+	}
+
+	if ok, err := reg.Renew(ctx, web); err != nil || !ok {
+		t.Fatalf("槽位丢失自愈 = %v, %v; want true, nil", ok, err)
+	}
+
+	if v, err := cli.HGet(ctx, prefix+":user:u1", web.SlotKey()).Result(); err != nil || v != web.ConnID {
+		t.Fatalf("自愈后 web 槽位 = %q, err = %v; want %q", v, err, web.ConnID)
+	}
+	if v, err := cli.HGet(ctx, prefix+":user:u1", app.SlotKey()).Result(); err != nil || v != app.ConnID {
+		t.Fatalf("其它槽位被误改 = %q, err = %v; want %q", v, err, app.ConnID)
+	}
+	if metas, err := reg.LookupByUser(ctx, "u1"); err != nil || len(metas) != 2 {
+		t.Fatalf("自愈后 LookupByUser = %+v, err = %v; want 2 条", metas, err)
+	}
+}
+
+// TestFeatureRedisRegistryRenewHealSkipAfterConnLoss 覆盖连接记录已丢失时不执行自愈：
+// 已失效的连接不得把槽位重新写回用户索引。
+func TestFeatureRedisRegistryRenewHealSkipAfterConnLoss(t *testing.T) {
+	cli, prefix := newTestRedis(t)
+	ctx := context.Background()
+	reg := redisx.NewRegistry(cli, redisx.WithKeyPrefix(prefix), redisx.WithConnTTL(5*time.Second))
+
+	meta := wskit.ConnMeta{ConnID: "c1", UserID: "u1", ClientType: "web", NodeID: "n1"}
+	mustRegister(t, ctx, reg, meta)
+	if err := cli.Del(ctx, prefix+":conn:c1", prefix+":user:u1").Err(); err != nil {
+		t.Fatalf("del conn/user key: %v", err)
+	}
+
+	if ok, err := reg.Renew(ctx, meta); err != nil || ok {
+		t.Fatalf("连接丢失 Renew = %v, %v; want false, nil", ok, err)
+	}
+	if n, err := cli.Exists(ctx, prefix+":user:u1").Result(); err != nil || n != 0 {
+		t.Fatalf("连接丢失后不应重建 user 索引: exists=%d err=%v", n, err)
+	}
+}
+
 // ---------------------------------------------------------------- 转发器
 
 func drainStrings(ch chan string) {

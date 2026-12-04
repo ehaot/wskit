@@ -146,12 +146,22 @@ func (r *RedisRegistry) Renew(ctx context.Context, m wskit.ConnMeta) (bool, erro
 		return true, nil
 	}
 
-	if owner, err := ownerCmd.Result(); err != nil {
-		if !errors.Is(err, redis.Nil) {
+	switch owner, err := ownerCmd.Result(); {
+	case err == nil:
+		if owner != m.ConnID { // 槽位已被其它连接抢占
+			return false, nil
+		}
+	case errors.Is(err, redis.Nil):
+		// 用户索引丢失（整键过期或本连接槽位丢失），补写丢失的用户索引槽位
+		healed, err := r.healUserIndex(ctx, m.UserID, m.SlotKey(), m.ConnID)
+		if err != nil {
 			return false, err
 		}
-	} else if owner != m.ConnID { // 槽位已被其它连接抢占
-		return false, nil
+		if healed != m.ConnID { // 补写期间槽位被其它连接抢占
+			return false, nil
+		}
+	default:
+		return false, err
 	}
 
 	if _, err = expireUser.Result(); err != nil {
@@ -162,7 +172,8 @@ func (r *RedisRegistry) Renew(ctx context.Context, m wskit.ConnMeta) (bool, erro
 
 // LookupByUser 返回某用户的所有在线连接
 func (r *RedisRegistry) LookupByUser(ctx context.Context, userID string) ([]wskit.ConnMeta, error) {
-	pairs, err := r.cli.HGetAll(ctx, r.userKey(userID)).Result()
+	uk := r.userKey(userID)
+	pairs, err := r.cli.HGetAll(ctx, uk).Result()
 	if err != nil {
 		return nil, err
 	}
@@ -183,11 +194,11 @@ func (r *RedisRegistry) LookupByUser(ctx context.Context, userID string) ([]wski
 		for _, id := range missing {
 			dead[id] = struct{}{}
 		}
-		uk := r.userKey(userID)
+		uks := []string{uk}
 		pipe := r.cli.Pipeline()
 		for slot, id := range pairs {
 			if _, ok := dead[id]; ok {
-				pipe.Eval(ctx, unregisterUserLua, []string{uk}, slot, id)
+				pipe.Eval(ctx, unregisterUserLua, uks, slot, id)
 			}
 		}
 		_, _ = pipe.Exec(ctx)
@@ -301,16 +312,25 @@ var (
 
 	//go:embed scripts/unregister_user.lua
 	unregisterUserLua string
+
+	//go:embed scripts/heal_user.lua
+	healUserLua string
 )
 
 var (
 	registerUserScript   = redis.NewScript(registerUserLua)
 	unregisterConnScript = redis.NewScript(unregisterConnLua)
+	healUserScript       = redis.NewScript(healUserLua)
 )
 
 // 原子写入 user 索引，返回被顶替的旧 connID
 func (r *RedisRegistry) registerUser(ctx context.Context, userID, slot, connID string) (string, error) {
 	return registerUserScript.Run(ctx, r.cli, []string{r.userKey(userID)}, slot, connID, int(r.connTTL/time.Second)).Text()
+}
+
+// 用户索引槽位丢失时补写回本连接，返回补写后的最终 owner connID
+func (r *RedisRegistry) healUserIndex(ctx context.Context, userID, slot, connID string) (string, error) {
+	return healUserScript.Run(ctx, r.cli, []string{r.userKey(userID)}, slot, connID, int(r.connTTL/time.Second)).Text()
 }
 
 // 删除 conn 键并返回 {userID, slot, nodeID}
