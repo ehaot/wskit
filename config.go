@@ -23,7 +23,7 @@ type Config struct {
 	SendQueueSize      int           // 每条连接的发送队列长度，默认 256
 	HandlerQueueSize   int           // 每条连接的待处理消息队列长度，默认 64
 	HandlerQueueBytes  int64         // 每条连接待处理消息的累计字节上限，默认 4 MiB，-1 表示禁用字节上限(只按条数限制)
-	HandlerConcurrency int           // 每连接并发消费队列的 worker 数量，默认 4，最大 64
+	HandlerConcurrency int           // 每连接并发消费队列的 worker 数量，默认 2，最大 64
 
 	// 集群模式下连续多少次「续期未命中」后驱逐连接，默认 4，
 	// -1 表示禁用(不因续期未命中驱逐，仅依赖跨节点 kick 与本地读超时)
@@ -99,7 +99,7 @@ func defaultSetting() setting {
 			HandlerQueueSize: 64,
 			// 条数上限挡住「大量小消息」，字节上限挡住「少量大消息」，避免大帧在队列里堆积撑爆内存
 			HandlerQueueBytes:       4 << 20,
-			HandlerConcurrency:      4,
+			HandlerConcurrency:      2,
 			RenewMismatchEvictAfter: 4,
 		},
 	}

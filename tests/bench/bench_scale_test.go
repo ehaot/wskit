@@ -31,8 +31,9 @@ func TestParams(t *testing.T) {
 		runtime.Version(), runtime.GOOS, runtime.GOARCH, runtime.NumCPU(), runtime.GOMAXPROCS(0))
 	t.Logf("默认规模：recvConns=%d recvMsgs=%d sendConns=%d sendCallsConn=%d sendCallsBroadcast=%d bigQueue=%d",
 		recvConns, recvMsgs, sendConns, sendCallsConn, sendCallsBroadcast, bigQueue)
-	t.Logf("可用环境变量：BENCH_MAX_CONNS=%d BENCH_MEM_CONNS=%d",
-		envInt("BENCH_MAX_CONNS", 5000), envInt("BENCH_MEM_CONNS", 1000))
+	t.Logf("可用环境变量：BENCH_MAX_CONNS=%d BENCH_MEM_CONNS=%d BENCH_HANDLER_CONC=%d BENCH_SEND_QUEUE=%d",
+		envInt("BENCH_MAX_CONNS", 5000), envInt("BENCH_MEM_CONNS", 1000),
+		envInt("BENCH_HANDLER_CONC", 4), envInt("BENCH_SEND_QUEUE", 256))
 }
 
 // ---------------------------------------------------------------- 每连接内存
@@ -104,6 +105,18 @@ func TestMemoryPerConnection(t *testing.T) {
 		{"bare", func() (string, func()) { return startBare(t) }},
 		{"wskit-default", func() (string, func()) {
 			_, url, stop := startHub(t, wskit.Config{}, wskit.Hooks{})
+			return url, stop
+		}},
+		{"wskit-conc1", func() (string, func()) {
+			_, url, stop := startHub(t, wskit.Config{
+				HandlerConcurrency: 1,
+			}, wskit.Hooks{})
+			return url, stop
+		}},
+		{"wskit-conc4", func() (string, func()) {
+			_, url, stop := startHub(t, wskit.Config{
+				HandlerConcurrency: 4,
+			}, wskit.Hooks{})
 			return url, stop
 		}},
 		{"wskit-lowqueue", func() (string, func()) {
@@ -192,10 +205,15 @@ func TestConcurrencyScaling(t *testing.T) {
 		msgs  = 1000
 		queue = 2048
 	)
+	conc := min(envInt("BENCH_HANDLER_CONC", 4), 64)
+	t.Logf("HandlerConcurrency=%d", conc)
 	for _, conns := range []int{1, 4, 16, 64, 256} {
 		t.Run(fmt.Sprintf("conns=%d", conns), func(t *testing.T) {
 			w := newWaiter(conns * msgs)
-			_, url, stop := startHub(t, wskit.Config{HandlerQueueSize: queue}, wskit.Hooks{
+			_, url, stop := startHub(t, wskit.Config{
+				HandlerQueueSize:   queue,
+				HandlerConcurrency: conc,
+			}, wskit.Hooks{
 				OnMessage: func(*wskit.Conn, []byte) { w.hit() },
 			})
 			defer stop()
@@ -239,7 +257,7 @@ func TestHandlerConcurrencyScaling(t *testing.T) {
 		queue     = 4096
 		totalMsgs = conns * msgs
 	)
-	for _, conc := range []int{1, 4, 16, 64} {
+	for _, conc := range []int{1, 2, 4, 16, 64} {
 		t.Run(fmt.Sprintf("conc=%d", conc), func(t *testing.T) {
 			w := newWaiter(totalMsgs)
 			hub, url, stop := startHub(t, wskit.Config{

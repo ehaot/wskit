@@ -143,8 +143,13 @@ func newDialer() *websocket.Dialer {
 }
 
 // startHub 启动一个 wskit Hub 的 httptest 服务。
+//
+// BENCH_SEND_QUEUE 可覆盖 SendQueueSize，用于验证发送队列深度对突发的影响。
 func startHub(tb testing.TB, cfg wskit.Config, hooks wskit.Hooks) (*wskit.Hub, string, func()) {
 	tb.Helper()
+	if v := envInt("BENCH_SEND_QUEUE", 0); v > 0 {
+		cfg.SendQueueSize = v
+	}
 	hub := wskit.NewWithConfig(cfg)
 	hub.SetHooks(hooks)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -299,11 +304,17 @@ func BenchmarkRecvBinary(b *testing.B) {
 		})
 }
 
-// BenchmarkRecvRoutedSlow 慢 handler（200µs），观察默认 4 个 worker 的并发收益。
+// BenchmarkRecvRoutedSlow 慢 handler（200µs），固定 4 个 worker 观察并发收益。
+//
+// 库默认 HandlerConcurrency 已降为 2（面向万级连接的内存取舍），此处显式设置为 4，
+// 保持该用例与历史数据可比。
 func BenchmarkRecvRoutedSlow(b *testing.B) {
 	runRecv(b, 8, 200, websocket.TextMessage, routedPayload,
 		func(w *waiter) (*wskit.Hub, string, func()) {
-			hub, url, stop := startHub(b, wskit.Config{HandlerQueueSize: bigQueue}, wskit.Hooks{})
+			hub, url, stop := startHub(b, wskit.Config{
+				HandlerQueueSize:   bigQueue,
+				HandlerConcurrency: 4,
+			}, wskit.Hooks{})
 			hub.Handle("/bench", func(*wskit.Context) {
 				time.Sleep(200 * time.Microsecond)
 				w.hit()
