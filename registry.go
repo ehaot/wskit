@@ -2,7 +2,7 @@ package wskit
 
 import "context"
 
-//  ConnMeta 描述一条连接在集群中的位置信息
+// ConnMeta 描述一条连接在集群中的位置信息
 type ConnMeta struct {
 	ConnID     string // 连接唯一 ID
 	UserID     string // 用户 ID（匿名连接为空）
@@ -29,10 +29,12 @@ type IConnRegistry interface {
 	// Unregister 注销一条连接
 	Unregister(ctx context.Context, connID string) error
 
-	// Renew 续期连接的注册信息（刷新 TTL）
+	// Renew 续期连接的注册信息（刷新 TTL），并校验该连接是否仍归属本连接
 	//
-	// ok == false 且 err == nil 时该连接已不属于本连接，超过 [Config.RenewMismatchEvictAfter] 后驱逐连接
-	Renew(ctx context.Context, connID string) (ok bool, err error)
+	// ok == false 且 err == nil 时该连接已不属于本连接：注册记录已丢失，或该用户槽位已被其它连接抢占
+	//
+	// 连续未命中达到 [Config.RenewMismatchEvictAfter] 后驱逐连接
+	Renew(ctx context.Context, m ConnMeta) (ok bool, err error)
 
 	// LookupByUser 查找某用户的所有在线连接
 	LookupByUser(ctx context.Context, userID string) ([]ConnMeta, error)
@@ -44,14 +46,14 @@ type IConnRegistry interface {
 	LookupByConnID(ctx context.Context, connID string) (ConnMeta, bool, error)
 }
 
-//  localRegistry 是 [IConnRegistry] 的单机实现
+// localRegistry 是 [IConnRegistry] 的单机实现
 type localRegistry struct {
 	hub *Hub
 }
 
 func (r *localRegistry) Register(context.Context, ConnMeta) (*ConnMeta, error) { return nil, nil }
 func (r *localRegistry) Unregister(context.Context, string) error              { return nil }
-func (r *localRegistry) Renew(context.Context, string) (bool, error)           { return true, nil }
+func (r *localRegistry) Renew(context.Context, ConnMeta) (bool, error)         { return true, nil }
 
 func (r *localRegistry) LookupByUser(_ context.Context, userID string) ([]ConnMeta, error) {
 	conns := r.hub.pool.getByUser(userID)

@@ -112,7 +112,7 @@ func (r *fakeRegistry) Unregister(_ context.Context, connID string) error {
 	return nil
 }
 
-func (r *fakeRegistry) Renew(context.Context, string) (bool, error) { return true, nil }
+func (r *fakeRegistry) Renew(context.Context, wskit.ConnMeta) (bool, error) { return true, nil }
 
 func (r *fakeRegistry) LookupByUser(_ context.Context, userID string) ([]wskit.ConnMeta, error) {
 	r.mu.Lock()

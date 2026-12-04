@@ -14,7 +14,7 @@ import (
 //
 //   - n > 0   使用该值
 //   - n == 0  使用默认值(零值即「未设置」)
-//   - n == -1 禁用该特性，仅 [HandlerQueueBytes] 与 [RenewMismatchEvictAfter] 支持；其余字段负值同样回退默认值
+//   - n == -1 禁用该特性，仅 [HandlerQueueBytes] 支持；其余字段负值同样回退默认值
 type Config struct {
 	ReadLimit          int64         // 单条消息字节上限，默认 512 KiB，超限则关闭连接
 	PingPeriod         time.Duration // 服务端主动发送 PING 的周期，默认 30s，必须小于 readDeadline
@@ -25,8 +25,7 @@ type Config struct {
 	HandlerQueueBytes  int64         // 每条连接待处理消息的累计字节上限，默认 4 MiB，-1 表示禁用字节上限(只按条数限制)
 	HandlerConcurrency int           // 每连接并发消费队列的 worker 数量，默认 2，最大 64
 
-	// 集群模式下连续多少次「续期未命中」后驱逐连接，默认 4，
-	// -1 表示禁用(不因续期未命中驱逐，仅依赖跨节点 kick 与本地读超时)
+	// 集群模式下连续多少次「续期未命中」后驱逐连接，默认 4
 	//
 	// 连接每次心跳续期时，若注册表中已不再属于本连接（被新连接顶替，或条目已过期），计为一次未命中；连续未命中达到该次数后主动关闭连接
 	RenewMismatchEvictAfter int
@@ -69,19 +68,15 @@ func resolve(c Config) setting {
 	if c.HandlerConcurrency > 0 {
 		s.HandlerConcurrency = min(c.HandlerConcurrency, 64)
 	}
+	if c.RenewMismatchEvictAfter > 0 {
+		s.RenewMismatchEvictAfter = c.RenewMismatchEvictAfter
+	}
 
 	switch {
 	case c.HandlerQueueBytes == -1:
 		s.HandlerQueueBytes = 0
 	case c.HandlerQueueBytes > 0:
 		s.HandlerQueueBytes = c.HandlerQueueBytes
-	}
-
-	switch {
-	case c.RenewMismatchEvictAfter == -1:
-		s.RenewMismatchEvictAfter = 0
-	case c.RenewMismatchEvictAfter > 0:
-		s.RenewMismatchEvictAfter = c.RenewMismatchEvictAfter
 	}
 
 	return s

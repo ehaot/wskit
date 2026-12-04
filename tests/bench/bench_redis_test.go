@@ -310,7 +310,7 @@ func BenchmarkRedisRegistryRenew(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if ok, err := reg.Renew(ctx, meta.ConnID); err != nil || !ok {
+		if ok, err := reg.Renew(ctx, meta); err != nil || !ok {
 			b.Fatalf("Renew: ok=%v err=%v", ok, err)
 		}
 	}

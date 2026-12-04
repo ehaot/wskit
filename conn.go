@@ -202,8 +202,8 @@ func (c *Conn) writePump() {
 				return
 			}
 		case <-ticker.C:
-			// 集群续期
-			ok, err := c.hub.registry.Renew(context.Background(), c.connID)
+			// 集群续期：同时校验注册记录是否存在、用户槽位是否仍归属本连接
+			ok, err := c.hub.registry.Renew(context.Background(), c.Meta())
 			switch {
 			case err != nil: // 与注册表通信失败，本次无法判定，既不清零计数也不驱逐，避免瞬时抖动导致误踢
 				c.hub.logger().Warn("wskit: registry renew failed, keep connection", "err", err, "connID", c.connID, "userID", c.userID)

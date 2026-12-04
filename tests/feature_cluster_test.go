@@ -219,6 +219,44 @@ func TestFeatureClusterRenewMissEvict(t *testing.T) {
 	expectCloseCode(t, ws, wskit.CloseCodeRouteMismatch)
 }
 
+// TestFeatureClusterRenewReplaced 验证用户槽位被其它连接抢占后，即使旧 conn 键仍在、
+// 跨节点 kick 丢失，原连接也会在续期未命中达到阈值后按 4002 驱逐。
+func TestFeatureClusterRenewReplaced(t *testing.T) {
+	cli, prefix := newTestRedis(t)
+	opt := redisx.WithKeyPrefix(prefix)
+	reg := redisx.NewRegistry(cli, opt)
+	p := redisx.NewProvider(cli, opt)
+
+	_, url, stop := startClusterHubWith(t, wskit.Config{
+		ReadDeadline:            5 * time.Second,
+		PingPeriod:              time.Second, // 最小值，加速续期
+		RenewMismatchEvictAfter: 1,
+		HandlerConcurrency:      1,
+	}, "node-R", reg, p.Forwarder, wskit.Hooks{OnConnAuthn: testAuth})
+
+	ws := dialWSQuery(t, url, "uid=u1")
+	defer teardown(stop, []*websocket.Conn{ws})
+
+	ctx := context.Background()
+	waitCond(t, 5*time.Second, func() bool {
+		metas, err := reg.LookupByUser(ctx, "u1")
+		return err == nil && len(metas) == 1
+	})
+
+	metas, err := reg.LookupByUser(ctx, "u1")
+	if err != nil || len(metas) != 1 {
+		t.Fatalf("LookupByUser = %+v, err = %v", metas, err)
+	}
+
+	// 只把用户槽位指向另一条连接，保留旧 conn 键、也不发 kick：
+	// 模拟新连接已在其它节点注册成功，而旧节点既没收到 kick、也没删掉旧 conn 键
+	if err := cli.HSet(ctx, prefix+":user:u1", metas[0].SlotKey(), "another-conn").Err(); err != nil {
+		t.Fatalf("hset user slot: %v", err)
+	}
+
+	expectCloseCode(t, ws, wskit.CloseCodeRouteMismatch)
+}
+
 // TestFeatureClusterNodeID 验证节点 ID 的设置、迁移与有连接时的不可变语义。
 func TestFeatureClusterNodeID(t *testing.T) {
 	cli, prefix := newTestRedis(t)

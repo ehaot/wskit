@@ -108,30 +108,53 @@ func (r *RedisRegistry) Unregister(ctx context.Context, connID string) error {
 	return nil
 }
 
-// Renew 续期，返回记录是否存在（false 表示本连接已被顶替删除或已过期，应关闭）
-func (r *RedisRegistry) Renew(ctx context.Context, connID string) (bool, error) {
-	res, err := r.renew(ctx, connID)
-	if err != nil {
-		if errors.Is(err, redis.Nil) {
-			return false, nil
-		}
+// Renew 续期连接及其索引，并校验该连接是否仍归属本连接
+//
+// 返回 false 且 err == nil 表示连接已不属于本连接：
+//   - userKey 中的槽位已指向其它连接（被顶替）
+//   - conn 键不存在（记录丢失或已过期）
+func (r *RedisRegistry) Renew(ctx context.Context, m wskit.ConnMeta) (bool, error) {
+	pipe := r.cli.Pipeline()
+	expireConn := pipe.Expire(ctx, r.connKey(m.ConnID), r.connTTL)
+	expireNode := pipe.Expire(ctx, r.nodeKey(m.NodeID), r.connTTL)
+
+	var ownerCmd *redis.StringCmd
+	var expireUser *redis.BoolCmd
+	if m.UserID != "" {
+		uk := r.userKey(m.UserID)
+		ownerCmd = pipe.HGet(ctx, uk, m.SlotKey())
+		expireUser = pipe.Expire(ctx, uk, r.connTTL)
+	}
+
+	if _, err := pipe.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
 		return false, err
 	}
-	if len(res) < 2 {
+
+	exists, err := expireConn.Result()
+	if err != nil {
+		return false, err
+	}
+	if _, err = expireNode.Result(); err != nil {
+		return false, err
+	}
+
+	// conn 记录已丢失，按未命中处理
+	if !exists {
+		return false, nil
+	}
+	if ownerCmd == nil { // 匿名连接只看 conn 键
+		return true, nil
+	}
+
+	if owner, err := ownerCmd.Result(); err != nil {
+		if !errors.Is(err, redis.Nil) {
+			return false, err
+		}
+	} else if owner != m.ConnID { // 槽位已被其它连接抢占
 		return false, nil
 	}
 
-	userId, _ := res[0].(string)
-	nodeId, _ := res[1].(string)
-
-	pipe := r.cli.Pipeline()
-	if userId != "" {
-		pipe.Expire(ctx, r.userKey(userId), r.connTTL)
-	}
-	if nodeId != "" {
-		pipe.Expire(ctx, r.nodeKey(nodeId), r.connTTL)
-	}
-	if _, err := pipe.Exec(ctx); err != nil {
+	if _, err = expireUser.Result(); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -278,20 +301,16 @@ var (
 
 	//go:embed scripts/unregister_user.lua
 	unregisterUserLua string
-
-	//go:embed scripts/renew.lua
-	renewLua string
 )
 
 var (
 	registerUserScript   = redis.NewScript(registerUserLua)
 	unregisterConnScript = redis.NewScript(unregisterConnLua)
-	renewScript          = redis.NewScript(renewLua)
 )
 
 // 原子写入 user 索引，返回被顶替的旧 connID
 func (r *RedisRegistry) registerUser(ctx context.Context, userID, slot, connID string) (string, error) {
-	return registerUserScript.Run(ctx, r.cli, []string{r.userKey(userID)}, slot, connID, r.connTTLSeconds()).Text()
+	return registerUserScript.Run(ctx, r.cli, []string{r.userKey(userID)}, slot, connID, int(r.connTTL/time.Second)).Text()
 }
 
 // 删除 conn 键并返回 {userID, slot, nodeID}
@@ -303,11 +322,3 @@ func (r *RedisRegistry) unregisterConn(ctx context.Context, connID string) ([]an
 func (r *RedisRegistry) unregisterUser(ctx context.Context, pipe redis.Pipeliner, userID, slot, connID string) {
 	pipe.Eval(ctx, unregisterUserLua, []string{r.userKey(userID)}, slot, connID)
 }
-
-// 续期 conn 键，返回 {userID, nodeID}
-func (r *RedisRegistry) renew(ctx context.Context, connID string) ([]any, error) {
-	return renewScript.Run(ctx, r.cli, []string{r.connKey(connID)}, r.connTTLSeconds()).Slice()
-}
-
-// 返回 connTTL 的秒数
-func (r *RedisRegistry) connTTLSeconds() int { return int(r.connTTL / time.Second) }

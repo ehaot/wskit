@@ -64,7 +64,7 @@ func TestFeatureRedisRegistryLifecycle(t *testing.T) {
 		t.Fatalf("conn TTL = %v, want (0, 5s]", ttl)
 	}
 
-	if ok, err := reg.Renew(ctx, "c1"); err != nil || !ok {
+	if ok, err := reg.Renew(ctx, meta); err != nil || !ok {
 		t.Fatalf("Renew = %v, %v", ok, err)
 	}
 
@@ -183,9 +183,67 @@ func TestFeatureRedisRegistryRenewAfterLoss(t *testing.T) {
 		t.Fatalf("del conn key: %v", err)
 	}
 
-	ok, err := reg.Renew(ctx, "c1")
+	ok, err := reg.Renew(ctx, meta)
 	if err != nil || ok {
 		t.Fatalf("Renew 丢失条目 = %v, %v; want false, nil", ok, err)
+	}
+}
+
+// TestFeatureRedisRegistryRenewReplaced 覆盖用户槽位被其它连接抢占后续期返回未命中。
+// 即使旧连接的 conn 键仍然存在（模拟跨节点 kick 丢失），也必须能识别出已被顶替。
+func TestFeatureRedisRegistryRenewReplaced(t *testing.T) {
+	cli, prefix := newTestRedis(t)
+	ctx := context.Background()
+	reg := redisx.NewRegistry(cli, redisx.WithKeyPrefix(prefix))
+
+	meta := wskit.ConnMeta{ConnID: "c1", UserID: "u1", ClientType: "web", NodeID: "n1"}
+	mustRegister(t, ctx, reg, meta)
+
+	// 只把 user 槽位指向另一条连接，保留 c1 的 conn 键
+	if err := cli.HSet(ctx, prefix+":user:u1", meta.SlotKey(), "c2").Err(); err != nil {
+		t.Fatalf("hset user slot: %v", err)
+	}
+
+	ok, err := reg.Renew(ctx, meta)
+	if err != nil || ok {
+		t.Fatalf("Renew 槽位被抢占 = %v, %v; want false, nil", ok, err)
+	}
+}
+
+// TestFeatureRedisRegistryRenewIndexMissing 覆盖用户索引缺失时退化为按 conn 键判定。
+// 索引过期不代表连接被顶替，不能据此驱逐健康连接。
+func TestFeatureRedisRegistryRenewIndexMissing(t *testing.T) {
+	cli, prefix := newTestRedis(t)
+	ctx := context.Background()
+	reg := redisx.NewRegistry(cli, redisx.WithKeyPrefix(prefix))
+
+	meta := wskit.ConnMeta{ConnID: "c1", UserID: "u1", ClientType: "web", NodeID: "n1"}
+	mustRegister(t, ctx, reg, meta)
+	if err := cli.Del(ctx, prefix+":user:u1").Err(); err != nil {
+		t.Fatalf("del user key: %v", err)
+	}
+
+	if ok, err := reg.Renew(ctx, meta); err != nil || !ok {
+		t.Fatalf("Renew 索引缺失 = %v, %v; want true, nil", ok, err)
+	}
+}
+
+// TestFeatureRedisRegistryRenewAnonymous 覆盖匿名连接只按 conn 键是否存在判定续期。
+func TestFeatureRedisRegistryRenewAnonymous(t *testing.T) {
+	cli, prefix := newTestRedis(t)
+	ctx := context.Background()
+	reg := redisx.NewRegistry(cli, redisx.WithKeyPrefix(prefix))
+
+	meta := wskit.ConnMeta{ConnID: "a1", ClientType: "web", NodeID: "n1"}
+	mustRegister(t, ctx, reg, meta)
+	if ok, err := reg.Renew(ctx, meta); err != nil || !ok {
+		t.Fatalf("匿名 Renew = %v, %v; want true, nil", ok, err)
+	}
+	if err := cli.Del(ctx, prefix+":conn:a1").Err(); err != nil {
+		t.Fatalf("del conn key: %v", err)
+	}
+	if ok, err := reg.Renew(ctx, meta); err != nil || ok {
+		t.Fatalf("匿名 Renew 条目丢失 = %v, %v; want false, nil", ok, err)
 	}
 }
 
