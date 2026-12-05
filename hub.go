@@ -3,7 +3,6 @@ package wskit
 import (
 	"context"
 	"crypto/rand"
-	"errors"
 	"fmt"
 	"net/http"
 	"runtime/debug"
@@ -298,21 +297,19 @@ func (h *Hub) SendUserClient(userID, clientType string, m Message) error {
 		return err
 	}
 
-	var errs []error
+	var s errSummary
 	matched := 0
 	for _, meta := range metas {
 		if meta.ClientType != clientType {
 			continue
 		}
 		matched++
-		if err := h.sendMeta(meta, m); err != nil {
-			errs = append(errs, err)
-		}
+		s.add(h.sendMeta(meta, m))
 	}
 	if matched == 0 {
 		return ErrConnNotFound
 	}
-	return errors.Join(errs...)
+	return s.Err()
 }
 
 // SendUser 向某用户的所有在线端发送消息(多端同时在线时都会收到)
@@ -330,35 +327,31 @@ func (h *Hub) SendUser(userID string, m Message) error {
 		return ErrConnNotFound
 	}
 
-	var errs []error
+	var s errSummary
 	for _, meta := range metas {
-		if err := h.sendMeta(meta, m); err != nil {
-			errs = append(errs, err)
-		}
+		s.add(h.sendMeta(meta, m))
 	}
-	return errors.Join(errs...)
+	return s.Err()
 }
 
 // SendMultiConn 向多个连接发送消息
 func (h *Hub) SendMultiConn(connIDs []string, m Message) error {
-	var errs []error
+	var s errSummary
 	var remote map[string][]string
 
 	for _, id := range connIDs {
 		if c := h.pool.get(id); c != nil {
-			if err := c.Send(m); err != nil {
-				errs = append(errs, err)
-			}
+			s.add(c.Send(m))
 			continue
 		}
 		meta, ok, err := h.registry.LookupByConnID(context.Background(), id)
 		if err != nil {
-			errs = append(errs, err)
+			s.add(err)
 			continue
 		}
 		if !ok || meta.NodeID == h.nodeID {
 			// 注册表无记录，或注册在本机却不在连接池，刚关闭的竞态，视为已断开
-			errs = append(errs, ErrConnNotFound)
+			s.add(ErrConnNotFound)
 			continue
 		}
 		if remote == nil {
@@ -367,33 +360,31 @@ func (h *Hub) SendMultiConn(connIDs []string, m Message) error {
 		remote[meta.NodeID] = append(remote[meta.NodeID], meta.ConnID)
 	}
 
-	errs = append(errs, h.forwardByNode(remote, m))
-	return errors.Join(errs...)
+	s.add(h.forwardByNode(remote, m))
+	return s.Err()
 }
 
 // SendMultiUser 向多个用户的所有在线端发送消息
 func (h *Hub) SendMultiUser(userIDs []string, m Message) error {
-	var errs []error
+	var s errSummary
 	var remote map[string][]string
 
 	for _, uid := range userIDs {
 		metas, err := h.registry.LookupByUser(context.Background(), uid)
 		if err != nil {
-			errs = append(errs, err)
+			s.add(err)
 			continue
 		}
 		if len(metas) == 0 {
-			errs = append(errs, ErrConnNotFound)
+			s.add(ErrConnNotFound)
 			continue
 		}
 		for _, meta := range metas {
 			if meta.NodeID == h.nodeID {
 				if c := h.pool.get(meta.ConnID); c != nil {
-					if err := c.Send(m); err != nil {
-						errs = append(errs, err)
-					}
+					s.add(c.Send(m))
 				} else {
-					errs = append(errs, ErrConnNotFound)
+					s.add(ErrConnNotFound)
 				}
 				continue
 			}
@@ -404,41 +395,37 @@ func (h *Hub) SendMultiUser(userIDs []string, m Message) error {
 		}
 	}
 
-	errs = append(errs, h.forwardByNode(remote, m))
-	return errors.Join(errs...)
+	s.add(h.forwardByNode(remote, m))
+	return s.Err()
 }
 
 // SendFilter 向本机满足条件的连接发送消息
 func (h *Hub) SendFilter(m Message, pred func(*Conn) bool) error {
-	var errs []error
+	var s errSummary
 	h.pool.rangeAll(func(c *Conn) bool {
 		if pred == nil || pred(c) {
-			if err := c.Send(m); err != nil {
-				errs = append(errs, err)
-			}
+			s.add(c.Send(m))
 		}
 		return true
 	})
-	return errors.Join(errs...)
+	return s.Err()
 }
 
 // SendAll 向集群所有连接广播消息
 //
 // 先向本机所有连接投递，再通过 IForwarder 广播到其它节点
 func (h *Hub) SendAll(m Message) error {
-	var errs []error
+	var s errSummary
 
 	// 1. 本机广播
 	h.pool.rangeAll(func(c *Conn) bool {
-		if err := c.Send(m); err != nil {
-			errs = append(errs, err)
-		}
+		s.add(c.Send(m))
 		return true
 	})
 
 	// 单机模式无需编码与跨节点广播，避免无谓的序列化分配
 	if _, noop := h.forwarder.(noopForwarder); noop {
-		return errors.Join(errs...)
+		return s.Err()
 	}
 
 	// 2. 跨节点广播
@@ -449,11 +436,9 @@ func (h *Hub) SendAll(m Message) error {
 		MsgType: m.Type,
 		Data:    m.Data,
 	})
-	if err := h.forwarder.Broadcast(context.Background(), payload); err != nil {
-		errs = append(errs, err)
-	}
+	s.add(h.forwarder.Broadcast(context.Background(), payload))
 
-	return errors.Join(errs...)
+	return s.Err()
 }
 
 // 向一条 ConnMeta 对应的连接发送消息：本机直发或跨节点转发
@@ -480,13 +465,11 @@ func (h *Hub) sendLocalConns(conns []*Conn, m Message) error {
 	if len(conns) == 0 {
 		return ErrConnNotFound
 	}
-	var errs []error
+	var s errSummary
 	for _, c := range conns {
-		if err := c.Send(m); err != nil {
-			errs = append(errs, err)
-		}
+		s.add(c.Send(m))
 	}
-	return errors.Join(errs...)
+	return s.Err()
 }
 
 // 移出连接池、关闭底层连接、关闭通知

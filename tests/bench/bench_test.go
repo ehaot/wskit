@@ -434,6 +434,39 @@ func BenchmarkSendUserMultiTab(b *testing.B) { runSend(b, sendUserKind, sendConn
 // BenchmarkSendMultiConn 向一组连接批量发送。
 func BenchmarkSendMultiConn(b *testing.B) { runSend(b, sendMultiKind, sendConns) }
 
+// ---------------------------------------------------------------- 发送失败路径基准
+//
+// 下面两个基准专门覆盖批量发送的失败路径：向一批不在线的目标发送，全部返回
+// ErrConnNotFound。改造前每个失败目标都会 append 一条 error 再 errors.Join，
+// 内存随目标数线性增长；改造后用 errSummary 计数，内存恒定为 O(1)。
+// 与上方 BenchmarkSendMultiConn（成功路径）配合，可同时观察正常与异常两种形态。
+
+// runSendOffline 向 n 个离线目标执行 SendMultiConn。
+func runSendOffline(b *testing.B, n int) {
+	hub := wskit.New()
+	defer func() { _ = hub.Close(nil) }()
+
+	ids := make([]string, n)
+	for i := range ids {
+		ids[i] = "offline-" + strconv.Itoa(i)
+	}
+	msg := wskit.Text("hello")
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := hub.SendMultiConn(ids, msg); err == nil {
+			b.Fatal("离线目标应返回错误")
+		}
+	}
+}
+
+// BenchmarkSendMultiConnOffline1k 向 1000 个离线目标批量发送（失败路径）。
+func BenchmarkSendMultiConnOffline1k(b *testing.B) { runSendOffline(b, 1000) }
+
+// BenchmarkSendMultiConnOffline10k 向 10000 个离线目标批量发送（失败路径）。
+func BenchmarkSendMultiConnOffline10k(b *testing.B) { runSendOffline(b, 10000) }
+
 // ---------------------------------------------------------------- 建连与连接级 API
 
 // BenchmarkUpgrade 连接建立吞吐（含握手、注册、启动读写协程）。
