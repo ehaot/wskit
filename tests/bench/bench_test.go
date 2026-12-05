@@ -97,7 +97,7 @@ type serverConns struct {
 	list []*wskit.Conn
 }
 
-func (s *serverConns) hook(c *wskit.Conn) {
+func (s *serverConns) hook(c *wskit.Conn, _ *http.Request) {
 	s.mu.Lock()
 	s.list = append(s.list, c)
 	s.mu.Unlock()

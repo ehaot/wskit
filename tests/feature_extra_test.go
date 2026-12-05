@@ -247,7 +247,7 @@ func TestFeatureHookPanicRecovered(t *testing.T) {
 		errCh := make(chan error, 1)
 		rawCh := make(chan string, 1)
 		_, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
-			OnConnect: func(*wskit.Conn) { panic("connect-boom") },
+			OnConnect: func(*wskit.Conn, *http.Request) { panic("connect-boom") },
 			OnMessage: func(_ *wskit.Conn, data []byte) { rawCh <- string(data) },
 			OnError: func(_ *wskit.Conn, err error) {
 				select {

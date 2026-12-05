@@ -182,7 +182,7 @@ func TestFeatureConnectAndCloseHooks(t *testing.T) {
 
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
 		OnConnAuthn: testAuth,
-		OnConnect: func(c *wskit.Conn) {
+		OnConnect: func(c *wskit.Conn, _ *http.Request) {
 			select {
 			case connCh <- c:
 			default:
@@ -209,8 +209,8 @@ func TestFeatureConnectAndCloseHooks(t *testing.T) {
 	if got.UserID() != "u1" || got.ClientType() != "web" {
 		t.Fatalf("meta = user:%q client:%q", got.UserID(), got.ClientType())
 	}
-	if got.ConnID() == "" || got.Request == nil || got.IsClosed() {
-		t.Fatalf("conn 基本信息异常: id=%q req=%v closed=%v", got.ConnID(), got.Request, got.IsClosed())
+	if got.ConnID() == "" || got.RemoteAddr() == "" || got.IsClosed() {
+		t.Fatalf("conn 基本信息异常: id=%q addr=%q closed=%v", got.ConnID(), got.RemoteAddr(), got.IsClosed())
 	}
 	if conn := hub.ConnByID(got.ConnID()); conn == nil || conn != got {
 		t.Fatal("ConnByID 未返回同一连接")
@@ -410,7 +410,7 @@ func TestFeatureAppHeartbeat(t *testing.T) {
 func TestFeatureConnKV(t *testing.T) {
 	connCh := make(chan *wskit.Conn, 1)
 	_, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
-		OnConnect: func(c *wskit.Conn) { connCh <- c },
+		OnConnect: func(c *wskit.Conn, _ *http.Request) { connCh <- c },
 	})
 	ws := dialWS(t, url)
 	defer teardown(stop, []*websocket.Conn{ws})
@@ -435,7 +435,7 @@ func TestFeatureConnKV(t *testing.T) {
 func TestFeatureConnSendFormats(t *testing.T) {
 	connCh := make(chan *wskit.Conn, 1)
 	_, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
-		OnConnect: func(c *wskit.Conn) { connCh <- c },
+		OnConnect: func(c *wskit.Conn, _ *http.Request) { connCh <- c },
 	})
 	ws := dialWS(t, url)
 	defer teardown(stop, []*websocket.Conn{ws})
@@ -490,7 +490,7 @@ func TestFeatureConnSendFormats(t *testing.T) {
 func TestFeatureRemove(t *testing.T) {
 	connCh := make(chan *wskit.Conn, 1)
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
-		OnConnect: func(c *wskit.Conn) { connCh <- c },
+		OnConnect: func(c *wskit.Conn, _ *http.Request) { connCh <- c },
 	})
 	ws := dialWS(t, url)
 	defer teardown(stop, []*websocket.Conn{ws})
@@ -540,7 +540,7 @@ func TestFeatureHubCloseAndIdempotent(t *testing.T) {
 func TestFeatureSendAfterClose(t *testing.T) {
 	connCh := make(chan *wskit.Conn, 1)
 	_, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
-		OnConnect: func(c *wskit.Conn) { connCh <- c },
+		OnConnect: func(c *wskit.Conn, _ *http.Request) { connCh <- c },
 	})
 	ws := dialWS(t, url)
 	defer teardown(stop, []*websocket.Conn{ws})

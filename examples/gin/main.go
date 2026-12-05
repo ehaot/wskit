@@ -69,7 +69,7 @@ func main() {
 			}
 			return userID, nil
 		},
-		OnConnect: func(c *wskit.Conn) {
+		OnConnect: func(c *wskit.Conn, _ *http.Request) {
 			slog.Info("连接建立", "connID", c.ConnID(), "userID", c.UserID(), "addr", c.RemoteAddr())
 			sendJSON(c, chatMessage{Type: "welcome", From: "server", ConnID: c.ConnID()})
 		},

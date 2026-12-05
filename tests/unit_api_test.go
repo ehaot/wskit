@@ -3,6 +3,7 @@ package tests
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -116,9 +117,13 @@ func TestUnitErrorsAndCloseCodes(t *testing.T) {
 // TestUnitConnAccessors 校验连接元信息与连接级 KV 的语义。
 func TestUnitConnAccessors(t *testing.T) {
 	connCh := make(chan *wskit.Conn, 1)
+	reqCh := make(chan *http.Request, 1)
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
 		OnConnAuthn: testAuth,
-		OnConnect:   func(c *wskit.Conn) { connCh <- c },
+		OnConnect: func(c *wskit.Conn, r *http.Request) {
+			connCh <- c
+			reqCh <- r
+		},
 	})
 	hub.SetClientType(queryClientType)
 	hub.SetMultiTab("web")
@@ -140,8 +145,13 @@ func TestUnitConnAccessors(t *testing.T) {
 	if c.RemoteAddr() == "" {
 		t.Fatal("RemoteAddr 为空")
 	}
-	if c.Request == nil {
-		t.Fatal("Request 为空")
+	select {
+	case r := <-reqCh:
+		if r == nil || r.URL.Query().Get("uid") != "u1" {
+			t.Fatalf("OnConnect request 异常: %v", r)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("OnConnect 未携带 request")
 	}
 	if c.IsClosed() {
 		t.Fatal("新连接不应处于关闭状态")
@@ -169,7 +179,7 @@ func TestUnitConnAccessors(t *testing.T) {
 func TestUnitCloseReasonTruncation(t *testing.T) {
 	connCh := make(chan *wskit.Conn, 1)
 	_, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
-		OnConnect: func(c *wskit.Conn) { connCh <- c },
+		OnConnect: func(c *wskit.Conn, _ *http.Request) { connCh <- c },
 	})
 	ws := dialWS(t, url)
 	defer teardown(stop, []*websocket.Conn{ws})
@@ -216,7 +226,7 @@ func TestUnitCloseReasonTruncation(t *testing.T) {
 func TestUnitCloseIdempotent(t *testing.T) {
 	connCh := make(chan *wskit.Conn, 1)
 	_, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
-		OnConnect: func(c *wskit.Conn) { connCh <- c },
+		OnConnect: func(c *wskit.Conn, _ *http.Request) { connCh <- c },
 	})
 	ws := dialWS(t, url)
 	defer teardown(stop, []*websocket.Conn{ws})

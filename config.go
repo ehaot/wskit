@@ -105,8 +105,12 @@ type Hooks struct {
 	// OnConnAuthn 连接前认证事件，返回错误时会以 401 拒绝握手
 	OnConnAuthn func(*http.Request) (userID string, err error)
 
-	// OnConnect 在连接建立后回调
-	OnConnect func(*Conn)
+	// OnConnect 在连接建立后、开始读取消息前回调
+	//
+	// 业务后续需要请求中的信息时（如 Header、Cookie、URL 参数），可在此处取出所需的值并通过 Conn.Set 保存
+	//
+	// 该回调在 Hub.Upgrade 中同步执行，请勿做耗时操作
+	OnConnect func(*Conn, *http.Request)
 
 	// OnClose 在连接关闭后回调
 	OnClose func(*Conn)

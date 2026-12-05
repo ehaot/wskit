@@ -32,9 +32,8 @@ type Conn struct {
 	tabID      string
 	slot       string // 同一用户下的唯一槽位键
 
-	Request *http.Request // 升级前的 HTTP 请求
-	ws      *websocket.Conn
-	hub     *Hub
+	ws  *websocket.Conn
+	hub *Hub
 
 	out         chan Message   // 待写出的消息队列，容量取自 [Config.SendQueueSize]
 	jobs        chan job       // 待处理的客户端消息队列，容量取自 [Config.HandlerQueueSize]
@@ -54,7 +53,6 @@ func newConn(h *Hub, ws *websocket.Conn, r *http.Request, userID, clientType str
 		connID:     rand.Text(),
 		userID:     userID,
 		clientType: clientType,
-		Request:    r,
 		hub:        h,
 		ws:         ws,
 		out:        make(chan Message, h.cfg.SendQueueSize),
@@ -240,10 +238,6 @@ func (c *Conn) writePump() {
 // 循环读取(监听)消息
 func (c *Conn) readPump() {
 	defer c.hub.remove(c)
-
-	if fn := c.hub.hooks.OnConnect; fn != nil {
-		c.hub.invoke(c, "OnConnect", fn)
-	}
 
 	c.ws.SetReadLimit(c.hub.cfg.ReadLimit)
 	_ = c.ws.SetReadDeadline(time.Now().Add(c.hub.cfg.ReadDeadline))

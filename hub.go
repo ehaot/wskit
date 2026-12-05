@@ -133,6 +133,9 @@ func (h *Hub) Upgrade(w http.ResponseWriter, r *http.Request) error {
 
 	go c.writePump()
 
+	// 连接建立后、开始读取消息前执行 OnConnect 回调
+	h.invokeConnect(c, r)
+
 	// 启动本连接的 worker 组，消费 jobs 队列消息
 	c.workers.Add(h.cfg.HandlerConcurrency)
 	for i := 0; i < h.cfg.HandlerConcurrency; i++ {
@@ -503,25 +506,45 @@ func (h *Hub) remove(c *Conn) {
 	close(c.jobs)
 	c.workers.Wait()
 
-	if h.hooks.OnClose != nil {
-		h.invoke(c, "OnClose", h.hooks.OnClose)
-	}
+	h.invoke(c, "OnClose", h.hooks.OnClose)
 
 	h.wg.Done()
 }
 
 // 执行回调事件
 func (h *Hub) invoke(c *Conn, name string, fn func(*Conn)) {
-	defer func() {
-		if r := recover(); r != nil {
-			h.logger().Error("wskit: panic in callback",
-				"callback", name, "connID", c.connID, "userID", c.userID, "panic", r, "stack", string(debug.Stack()))
+	if fn == nil {
+		return
+	}
 
-			h.reportError(c, fmt.Errorf("wskit: panic in %s: %v", name, r))
-		}
-	}()
+	defer h.recoverHook(c, name)
 
 	fn(c)
+}
+
+// 执行 OnConnect 回调，额外携带握手请求
+func (h *Hub) invokeConnect(c *Conn, r *http.Request) {
+	fn := h.hooks.OnConnect
+	if fn == nil {
+		return
+	}
+
+	defer h.recoverHook(c, "OnConnect")
+
+	fn(c, r)
+}
+
+// 兜住回调 panic，记录日志并通过 OnError 上报
+func (h *Hub) recoverHook(c *Conn, name string) {
+	r := recover()
+	if r == nil {
+		return
+	}
+
+	h.logger().Error("wskit: panic in callback",
+		"callback", name, "connID", c.connID, "userID", c.userID, "panic", r, "stack", string(debug.Stack()))
+
+	h.reportError(c, fmt.Errorf("wskit: panic in %s: %v", name, r))
 }
 
 func (h *Hub) reportError(c *Conn, err error) {
