@@ -62,20 +62,13 @@ func (r *RedisRegistry) Register(ctx context.Context, m wskit.ConnMeta) (*wskit.
 		return nil, nil
 	}
 
-	// 取旧连接的元数据
-	old, ok, err := r.LookupByConnID(ctx, oldConnID)
-
-	// 不管旧连接的元数据是否查找成功，都删除旧连接的注册记录，避免查找失败时旧连接成僵尸连接
-	_ = r.cli.Del(ctx, r.connKey(oldConnID)).Err()
-
+	// 原子读取旧连接元数据并删除其注册记录，避免查找失败时旧连接成僵尸连接
+	old, err := r.takeConn(ctx, oldConnID)
 	if err != nil {
 		return nil, err
 	}
-	if !ok {
-		return nil, nil
-	}
 
-	return &old, nil
+	return old, nil
 }
 
 // Unregister 注销连接
@@ -245,6 +238,36 @@ func (r *RedisRegistry) LookupByConnID(ctx context.Context, connID string) (wski
 	}, true, nil
 }
 
+// takeConn 原子读取并删除一条连接的元数据
+func (r *RedisRegistry) takeConn(ctx context.Context, connID string) (*wskit.ConnMeta, error) {
+	vals, err := takeConnScript.Run(ctx, r.cli, []string{r.connKey(connID)}).Slice()
+	if err != nil {
+		return nil, err
+	}
+	if len(vals) == 0 {
+		return nil, nil
+	}
+
+	var m wskit.ConnMeta
+	for i := 0; i+1 < len(vals); i += 2 {
+		field, _ := vals[i].(string)
+		value, _ := vals[i+1].(string)
+		switch field {
+		case "connId":
+			m.ConnID = value
+		case "userId":
+			m.UserID = value
+		case "clientType":
+			m.ClientType = value
+		case "tabId":
+			m.TabID = value
+		case "nodeId":
+			m.NodeID = value
+		}
+	}
+	return &m, nil
+}
+
 // 批量取连接元数据，自动跳过已过期的连接，并返回 conn 键已失效的 connID，供调用方清理索引
 func (r *RedisRegistry) metasByConnIDs(ctx context.Context, connIDs []string) ([]wskit.ConnMeta, []string, error) {
 	if len(connIDs) == 0 {
@@ -315,12 +338,16 @@ var (
 
 	//go:embed scripts/heal_user.lua
 	healUserLua string
+
+	//go:embed scripts/take_conn.lua
+	takeConnLua string
 )
 
 var (
 	registerUserScript   = redis.NewScript(registerUserLua)
 	unregisterConnScript = redis.NewScript(unregisterConnLua)
 	healUserScript       = redis.NewScript(healUserLua)
+	takeConnScript       = redis.NewScript(takeConnLua)
 )
 
 // 原子写入 user 索引，返回被顶替的旧 connID

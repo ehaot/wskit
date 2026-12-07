@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
@@ -312,6 +314,147 @@ func BenchmarkRedisRegistryRenew(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		if ok, err := reg.Renew(ctx, meta); err != nil || !ok {
 			b.Fatalf("Renew: ok=%v err=%v", ok, err)
+		}
+	}
+}
+
+// ---------------------------------------------------------------- takeConn 改造对照
+//
+// Register 的顶替路径原本是 LookupByConnID + Del 两次顺序往返，
+// 现在合并为 take_conn.lua 一个脚本。下面在真实 Redis 上对比两种“取走旧连接元数据”的写法，
+// 并给出完整 Register 顶替路径的端到端开销。
+//
+// 运行方式（本机 Docker Redis）：
+//
+//	go test -run '^$' -bench 'RedisRegistry(Take|RegisterEvict)' ./bench -benchtime=1000x -count=10 -benchmem
+
+// benchWriteOldConn 写入一条“被顶替”的连接元数据，作为不计时的准备步骤。
+func benchWriteOldConn(ctx context.Context, cli redis.UniversalClient, key string, m wskit.ConnMeta) error {
+	return cli.HSet(ctx, key,
+		"connId", m.ConnID,
+		"userId", m.UserID,
+		"clientType", m.ClientType,
+		"tabId", m.TabID,
+		"slot", m.SlotKey(),
+		"nodeId", m.NodeID,
+	).Err()
+}
+
+// loadTakeConnScript 读取库内真实脚本，保证基准跑的就是线上同一份 Lua。
+func loadTakeConnScript(b *testing.B) *redis.Script {
+	b.Helper()
+	src, err := os.ReadFile(filepath.Join("..", "..", "redisx", "scripts", "take_conn.lua"))
+	if err != nil {
+		b.Fatalf("读取 take_conn.lua：%v", err)
+	}
+	return redis.NewScript(string(src))
+}
+
+// BenchmarkRedisRegistryTakeLegacy 测量改造前实现：HGETALL + DEL，两次顺序 RTT。
+func BenchmarkRedisRegistryTakeLegacy(b *testing.B) {
+	cli, prefix := newBenchRedis(b, b.Name())
+	reg := redisx.NewRegistry(cli, redisx.WithKeyPrefix(prefix))
+	ctx := context.Background()
+	ck := func(id string) string { return prefix + ":conn:" + id }
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		id := fmt.Sprintf("old-%d", i)
+		m := wskit.ConnMeta{ConnID: id, UserID: benchUser, ClientType: "web", NodeID: "bench-node"}
+		if err := benchWriteOldConn(ctx, cli, ck(id), m); err != nil {
+			b.Fatalf("准备旧连接：%v", err)
+		}
+		b.StartTimer()
+
+		if _, _, err := reg.LookupByConnID(ctx, id); err != nil {
+			b.Fatalf("LookupByConnID: %v", err)
+		}
+		if err := cli.Del(ctx, ck(id)).Err(); err != nil {
+			b.Fatalf("Del: %v", err)
+		}
+	}
+}
+
+// BenchmarkRedisRegistryTakeLua 测量改造后实现：take_conn.lua 一次 RTT，含 Go 侧字段解析。
+func BenchmarkRedisRegistryTakeLua(b *testing.B) {
+	cli, prefix := newBenchRedis(b, b.Name())
+	script := loadTakeConnScript(b)
+	ctx := context.Background()
+	ck := func(id string) string { return prefix + ":conn:" + id }
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		id := fmt.Sprintf("old-%d", i)
+		m := wskit.ConnMeta{ConnID: id, UserID: benchUser, ClientType: "web", NodeID: "bench-node"}
+		if err := benchWriteOldConn(ctx, cli, ck(id), m); err != nil {
+			b.Fatalf("准备旧连接：%v", err)
+		}
+		b.StartTimer()
+
+		vals, err := script.Run(ctx, cli, []string{ck(id)}).Slice()
+		if err != nil {
+			b.Fatalf("take_conn: %v", err)
+		}
+		if len(vals) == 0 {
+			b.Fatal("take_conn 未取到旧连接")
+		}
+		// 与 RedisRegistry.takeConn 相同的字段解析，保证计时包含 Go 侧开销
+		var got wskit.ConnMeta
+		for j := 0; j+1 < len(vals); j += 2 {
+			field, _ := vals[j].(string)
+			value, _ := vals[j+1].(string)
+			switch field {
+			case "connId":
+				got.ConnID = value
+			case "userId":
+				got.UserID = value
+			case "clientType":
+				got.ClientType = value
+			case "tabId":
+				got.TabID = value
+			case "nodeId":
+				got.NodeID = value
+			}
+		}
+		_ = got
+	}
+}
+
+// BenchmarkRedisRegistryRegisterEvict 测量完整顶替路径（当前实现）的端到端开销。
+//
+// 每轮使用独立用户，避免上一轮的连接干扰下一轮；准备旧连接的部分不计时。
+func BenchmarkRedisRegistryRegisterEvict(b *testing.B) {
+	cli, prefix := newBenchRedis(b, b.Name())
+	reg := redisx.NewRegistry(cli, redisx.WithKeyPrefix(prefix))
+	ctx := context.Background()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		uid := fmt.Sprintf("evict-user-%d", i)
+		old := wskit.ConnMeta{
+			ConnID: fmt.Sprintf("old-%d", i), UserID: uid, ClientType: "web", NodeID: "node-a",
+		}
+
+		b.StopTimer()
+		if _, err := reg.Register(ctx, old); err != nil {
+			b.Fatalf("准备旧连接：%v", err)
+		}
+		b.StartTimer()
+
+		nw := wskit.ConnMeta{
+			ConnID: fmt.Sprintf("new-%d", i), UserID: uid, ClientType: "web", NodeID: "node-b",
+		}
+		ev, err := reg.Register(ctx, nw)
+		if err != nil {
+			b.Fatalf("Register: %v", err)
+		}
+		if ev == nil || ev.ConnID != old.ConnID || ev.NodeID != old.NodeID {
+			b.Fatalf("未取到被顶替连接：%+v", ev)
 		}
 	}
 }

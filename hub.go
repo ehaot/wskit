@@ -367,8 +367,21 @@ func (h *Hub) SendMultiConn(connIDs []string, m Message) error {
 // SendMultiUser 向多个用户的所有在线端发送消息
 func (h *Hub) SendMultiUser(userIDs []string, m Message) error {
 	var s errSummary
-	var remote map[string][]string
+	if _, local := h.registry.(*localRegistry); local {
+		for _, uid := range userIDs {
+			conns := h.pool.getByUser(uid)
+			if len(conns) == 0 {
+				s.add(ErrConnNotFound)
+				continue
+			}
+			for _, c := range conns {
+				s.add(c.Send(m))
+			}
+		}
+		return s.Err()
+	}
 
+	var remote map[string][]string
 	for _, uid := range userIDs {
 		metas, err := h.registry.LookupByUser(context.Background(), uid)
 		if err != nil {
