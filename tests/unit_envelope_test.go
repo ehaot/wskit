@@ -14,7 +14,7 @@ type routedHit struct {
 }
 
 // TestUnitEnvelopeDetection 覆盖 hasRoute / decodeEnvelope 的分支：
-// 路由判定规则、大小写、空白、非字符串值与各种容易误判的原始帧。
+// 路由判定规则、大小写、空白、非字符串值与各种容易误判的原始帧
 func TestUnitEnvelopeDetection(t *testing.T) {
 	cases := []struct {
 		name   string

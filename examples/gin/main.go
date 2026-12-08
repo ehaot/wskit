@@ -1,8 +1,8 @@
-// 与 Gin 结合的示例。
+// 与 Gin 结合的示例
 //
 // 思路：Gin 负责路由、中间件鉴权和普通 HTTP 接口，wskit.Hub 只负责 WebSocket
 // 握手升级与消息分发。鉴权在 Gin 中间件里完成后，通过 request context 把用户 ID
-// 传给 Hub 的 OnConnAuthn 回调。
+// 传给 Hub 的 OnConnAuthn 回调
 //
 // 启动后直接用浏览器打开 http://127.0.0.1:8080 即可作为客户端对接：
 //

@@ -16,7 +16,7 @@ import (
 
 // ---------------------------------------------------------------- 功能测试 helper
 
-// dialWS 建立一条普通 WebSocket 连接。
+// dialWS 建立一条普通 WebSocket 连接
 func dialWS(t *testing.T, url string) *websocket.Conn {
 	t.Helper()
 	c, _, err := newDialer().Dial(url, nil)
@@ -26,7 +26,7 @@ func dialWS(t *testing.T, url string) *websocket.Conn {
 	return c
 }
 
-// dialWSQuery 建立带 query 参数的连接，用于 userID / clientType / tab 场景。
+// dialWSQuery 建立带 query 参数的连接，用于 userID / clientType / tab 场景
 func dialWSQuery(t *testing.T, url, query string) *websocket.Conn {
 	t.Helper()
 	c, _, err := newDialer().Dial(url+"?"+query, nil)
@@ -36,7 +36,7 @@ func dialWSQuery(t *testing.T, url, query string) *websocket.Conn {
 	return c
 }
 
-// waitCond 轮询等待条件成立，超时则让测试失败。
+// waitCond 轮询等待条件成立，超时则让测试失败
 func waitCond(t *testing.T, timeout time.Duration, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -49,7 +49,7 @@ func waitCond(t *testing.T, timeout time.Duration, cond func() bool) {
 	t.Fatal("条件在超时前未成立")
 }
 
-// readTextMsg 读取一条文本消息。
+// readTextMsg 读取一条文本消息
 func readTextMsg(t *testing.T, ws *websocket.Conn) string {
 	t.Helper()
 	_ = ws.SetReadDeadline(time.Now().Add(3 * time.Second))
@@ -63,7 +63,7 @@ func readTextMsg(t *testing.T, ws *websocket.Conn) string {
 	return string(data)
 }
 
-// readMsg 读取一条消息并返回类型与内容。
+// readMsg 读取一条消息并返回类型与内容
 func readMsg(t *testing.T, ws *websocket.Conn) (int, []byte) {
 	t.Helper()
 	_ = ws.SetReadDeadline(time.Now().Add(3 * time.Second))
@@ -74,7 +74,7 @@ func readMsg(t *testing.T, ws *websocket.Conn) (int, []byte) {
 	return mt, data
 }
 
-// expectCloseCode 跳过关闭前的业务消息，断言最终收到的关闭码。
+// expectCloseCode 跳过关闭前的业务消息，断言最终收到的关闭码
 func expectCloseCode(t *testing.T, ws *websocket.Conn, want int) {
 	t.Helper()
 	_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
@@ -94,7 +94,7 @@ func expectCloseCode(t *testing.T, ws *websocket.Conn, want int) {
 	}
 }
 
-// expectCloseCodeOneOf 跳过关闭前的业务消息，断言关闭码属于给定集合。
+// expectCloseCodeOneOf 跳过关闭前的业务消息，断言关闭码属于给定集合
 func expectCloseCodeOneOf(t *testing.T, ws *websocket.Conn, want ...int) {
 	t.Helper()
 	_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
@@ -116,9 +116,9 @@ func expectCloseCodeOneOf(t *testing.T, ws *websocket.Conn, want ...int) {
 	}
 }
 
-// expectNoMessage 断言在 d 时间内没有新消息。
+// expectNoMessage 断言在 d 时间内没有新消息
 //
-// 注意：读超时后 gorilla 连接不可再用，必须在测试末尾调用。
+// 注意：读超时后 gorilla 连接不可再用，必须在测试末尾调用
 func expectNoMessage(t *testing.T, ws *websocket.Conn, d time.Duration) {
 	t.Helper()
 	_ = ws.SetReadDeadline(time.Now().Add(d))
@@ -127,19 +127,19 @@ func expectNoMessage(t *testing.T, ws *websocket.Conn, d time.Duration) {
 	}
 }
 
-// testAuth 从 query "uid" 解析用户。
+// testAuth 从 query "uid" 解析用户
 func testAuth(r *http.Request) (string, error) {
 	return r.URL.Query().Get("uid"), nil
 }
 
-// queryClientType 从 query "client" 解析客户端类型。
+// queryClientType 从 query "client" 解析客户端类型
 func queryClientType(r *http.Request) string {
 	return r.URL.Query().Get("client")
 }
 
 // ---------------------------------------------------------------- 握手与配置
 
-// TestFeatureOnConnAuthnReject 校验 OnConnAuthn 返回错误时握手被 401 拒绝，且连接不会计入 Hub。
+// TestFeatureOnConnAuthnReject 校验 OnConnAuthn 返回错误时握手被 401 拒绝，且连接不会计入 Hub
 func TestFeatureOnConnAuthnReject(t *testing.T) {
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
 		OnConnAuthn: func(*http.Request) (string, error) {
@@ -160,7 +160,7 @@ func TestFeatureOnConnAuthnReject(t *testing.T) {
 	}
 }
 
-// TestFeatureCheckOriginReject 校验 Upgrader.CheckOrigin 拒绝时握手返回 403。
+// TestFeatureCheckOriginReject 校验 Upgrader.CheckOrigin 拒绝时握手返回 403
 func TestFeatureCheckOriginReject(t *testing.T) {
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{})
 	defer stop()
@@ -175,7 +175,7 @@ func TestFeatureCheckOriginReject(t *testing.T) {
 	}
 }
 
-// TestFeatureConnectAndCloseHooks 校验 OnConnect/OnClose 的触发时机，以及连接元信息与 ConnByID 查询。
+// TestFeatureConnectAndCloseHooks 校验 OnConnect/OnClose 的触发时机，以及连接元信息与 ConnByID 查询
 func TestFeatureConnectAndCloseHooks(t *testing.T) {
 	connCh := make(chan *wskit.Conn, 1)
 	closeCh := make(chan *wskit.Conn, 1)
@@ -209,8 +209,8 @@ func TestFeatureConnectAndCloseHooks(t *testing.T) {
 	if got.UserID() != "u1" || got.ClientType() != "web" {
 		t.Fatalf("meta = user:%q client:%q", got.UserID(), got.ClientType())
 	}
-	if got.ConnID() == "" || got.RemoteAddr() == "" || got.IsClosed() {
-		t.Fatalf("conn 基本信息异常: id=%q addr=%q closed=%v", got.ConnID(), got.RemoteAddr(), got.IsClosed())
+	if got.ConnID() == "" || got.RemoteAddr() == "" || got.IsSendClosed() {
+		t.Fatalf("conn 基本信息异常: id=%q addr=%q closed=%v", got.ConnID(), got.RemoteAddr(), got.IsSendClosed())
 	}
 	if conn := hub.ConnByID(got.ConnID()); conn == nil || conn != got {
 		t.Fatal("ConnByID 未返回同一连接")
@@ -227,7 +227,7 @@ func TestFeatureConnectAndCloseHooks(t *testing.T) {
 
 // ---------------------------------------------------------------- 消息接收
 
-// TestFeatureRawAndBinaryHooks 校验无 route 的文本帧进入 OnMessage、二进制帧进入 OnBinaryMessage，且不误入路由器。
+// TestFeatureRawAndBinaryHooks 校验无 route 的文本帧进入 OnMessage、二进制帧进入 OnBinaryMessage，且不误入路由器
 func TestFeatureRawAndBinaryHooks(t *testing.T) {
 	rawCh := make(chan string, 8)
 	binCh := make(chan []byte, 1)
@@ -281,7 +281,7 @@ func TestFeatureRawAndBinaryHooks(t *testing.T) {
 	}
 }
 
-// TestFeatureRouterBindAndGroup 校验路由注册、Group 前缀拼接、Context.Bind 解析与 SendJSON 回包。
+// TestFeatureRouterBindAndGroup 校验路由注册、Group 前缀拼接、Context.Bind 解析与 SendJSON 回包
 func TestFeatureRouterBindAndGroup(t *testing.T) {
 	var rawHits atomic.Int64
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
@@ -330,7 +330,7 @@ func TestFeatureRouterBindAndGroup(t *testing.T) {
 	}
 }
 
-// TestFeatureUnrouted 校验带 route 但未注册的消息回调 OnUnrouted，并原样携带 route 与 data。
+// TestFeatureUnrouted 校验带 route 但未注册的消息回调 OnUnrouted，并原样携带 route 与 data
 func TestFeatureUnrouted(t *testing.T) {
 	type hit struct {
 		route string
@@ -365,7 +365,7 @@ func TestFeatureUnrouted(t *testing.T) {
 	}
 }
 
-// TestFeatureAppHeartbeat 校验应用层文本 "PING" 被拦截并回 "PONG"（不进入 OnMessage），二进制 "PING" 则不拦截。
+// TestFeatureAppHeartbeat 校验应用层文本 "PING" 被拦截并回 "PONG"（不进入 OnMessage），二进制 "PING" 则不拦截
 func TestFeatureAppHeartbeat(t *testing.T) {
 	rawCh := make(chan string, 1)
 	binCh := make(chan string, 1)
@@ -406,7 +406,7 @@ func TestFeatureAppHeartbeat(t *testing.T) {
 
 // ---------------------------------------------------------------- 连接管理
 
-// TestFeatureConnKV 校验连接级自定义数据的 Set/Get/Del 读写与删除语义。
+// TestFeatureConnKV 校验连接级自定义数据的 Set/Get/Del 读写与删除语义
 func TestFeatureConnKV(t *testing.T) {
 	connCh := make(chan *wskit.Conn, 1)
 	_, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
@@ -431,7 +431,7 @@ func TestFeatureConnKV(t *testing.T) {
 	}
 }
 
-// TestFeatureConnSendFormats 覆盖连接级发送 API 的三种消息格式。
+// TestFeatureConnSendFormats 覆盖连接级发送 API 的三种消息格式
 func TestFeatureConnSendFormats(t *testing.T) {
 	connCh := make(chan *wskit.Conn, 1)
 	_, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
@@ -486,7 +486,7 @@ func TestFeatureConnSendFormats(t *testing.T) {
 	}
 }
 
-// TestFeatureRemove 校验 Hub.Remove 主动移除连接（关闭码 4001），目标不存在时返回 ErrConnNotFound。
+// TestFeatureRemove 校验 Hub.Remove 主动移除连接（关闭码 4001），目标不存在时返回 ErrConnNotFound
 func TestFeatureRemove(t *testing.T) {
 	connCh := make(chan *wskit.Conn, 1)
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
@@ -512,7 +512,7 @@ func TestFeatureRemove(t *testing.T) {
 	}
 }
 
-// TestFeatureHubCloseAndIdempotent 校验 Hub.Close 关闭全部连接（1001）、关闭后拒绝新连接，且重复调用幂等。
+// TestFeatureHubCloseAndIdempotent 校验 Hub.Close 关闭全部连接（1001）、关闭后拒绝新连接，且重复调用幂等
 func TestFeatureHubCloseAndIdempotent(t *testing.T) {
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{})
 	defer stop()
@@ -536,7 +536,7 @@ func TestFeatureHubCloseAndIdempotent(t *testing.T) {
 	}
 }
 
-// TestFeatureSendAfterClose 校验连接关闭后 Send 返回 ErrConnClosed，且客户端收到预期关闭码。
+// TestFeatureSendAfterClose 校验优雅关闭排空完成后 Send 返回 ErrConnClosed，且客户端收到预期关闭码
 func TestFeatureSendAfterClose(t *testing.T) {
 	connCh := make(chan *wskit.Conn, 1)
 	_, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
@@ -552,18 +552,150 @@ func TestFeatureSendAfterClose(t *testing.T) {
 		t.Fatal("未获取到连接")
 	}
 
-	if err := c.CloseWithCode(wskit.CloseCodeRemoved, "bye"); err != nil {
-		t.Fatalf("CloseWithCode: %v", err)
-	}
+	c.CloseWithCode(wskit.CloseCodeRemoved, "bye")
+	// 排空期间 Send 仍被允许，关闭帧写出后才返回 ErrConnClosed
+	expectCloseCode(t, ws, wskit.CloseCodeRemoved)
 	if err := c.Send(wskit.Text("x")); !errors.Is(err, wskit.ErrConnClosed) {
 		t.Fatalf("Send err = %v, want ErrConnClosed", err)
 	}
+}
+
+// TestFeatureGracefulDrainReply 校验优雅关闭排空 jobs 期间 handler 仍可回包，且回包先于关闭帧到达客户端
+func TestFeatureGracefulDrainReply(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	connCh := make(chan *wskit.Conn, 1)
+
+	_, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
+		OnConnect: func(c *wskit.Conn, _ *http.Request) { connCh <- c },
+		OnMessage: func(c *wskit.Conn, _ []byte) {
+			started <- struct{}{}
+			<-release
+			_ = c.SendText("reply") // 排空 jobs 期间发送应被接受
+		},
+	})
+	ws := dialWS(t, url)
+	defer teardown(stop, []*websocket.Conn{ws})
+
+	c := <-connCh
+	if err := ws.WriteMessage(websocket.TextMessage, []byte("trigger")); err != nil {
+		t.Fatalf("write trigger: %v", err)
+	}
+	<-started
+
+	c.CloseWithCode(wskit.CloseCodeRemoved, "bye")
+	close(release)
+
+	// 先收到 handler 的回包，再收到关闭帧
+	if mt, data := readMsg(t, ws); mt != websocket.TextMessage || string(data) != "reply" {
+		t.Fatalf("回包 = type:%d data:%q, want text reply", mt, data)
+	}
+	expectCloseCode(t, ws, wskit.CloseCodeRemoved)
+}
+
+// TestFeatureIsClosingDuringDrain 校验优雅关闭排空 jobs 期间 IsClosing 为 true、IsSendClosed 仍为 false，
+// 关闭帧送达后 IsSendClosed 才变为 true
+func TestFeatureIsClosingDuringDrain(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	connCh := make(chan *wskit.Conn, 1)
+
+	_, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
+		OnConnect: func(c *wskit.Conn, _ *http.Request) { connCh <- c },
+		OnMessage: func(*wskit.Conn, []byte) {
+			started <- struct{}{}
+			<-release
+		},
+	})
+	ws := dialWS(t, url)
+	defer teardown(stop, []*websocket.Conn{ws})
+
+	c := <-connCh
+	if c.IsClosing() || c.IsSendClosed() {
+		t.Fatalf("新连接 IsClosing=%v IsSendClosed=%v, want false false", c.IsClosing(), c.IsSendClosed())
+	}
+
+	if err := ws.WriteMessage(websocket.TextMessage, []byte("trigger")); err != nil {
+		t.Fatalf("write trigger: %v", err)
+	}
+	<-started
+
+	c.CloseWithCode(wskit.CloseCodeRemoved, "bye")
+
+	// handler 仍阻塞，关闭流程处于排空 jobs 阶段
+	if !c.IsClosing() {
+		t.Fatal("关闭发起后 IsClosing 应为 true")
+	}
+	if c.IsSendClosed() {
+		t.Fatal("排空 jobs 期间 IsSendClosed 应为 false")
+	}
+	if err := c.SendText("drain-reply"); err != nil {
+		t.Fatalf("排空期间 SendText 应成功, got %v", err)
+	}
+
+	close(release)
+	expectCloseCode(t, ws, wskit.CloseCodeRemoved)
+
+	if !c.IsSendClosed() {
+		t.Fatal("关闭帧送达后 IsSendClosed 应为 true")
+	}
+	if !c.IsClosing() {
+		t.Fatal("关闭流程中 IsClosing 应保持 true")
+	}
+}
+
+// TestFeatureCloseTimeout 校验 jobs 排空超过 CloseTimeout 时降级为强制关闭，客户端仍能及时收到关闭码
+func TestFeatureCloseTimeout(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	connCh := make(chan *wskit.Conn, 1)
+
+	_, url, stop := startHub(t, wskit.Config{
+		ReadDeadline: 10 * time.Second,
+		CloseTimeout: 100 * time.Millisecond,
+	}, wskit.Hooks{
+		OnConnect: func(c *wskit.Conn, _ *http.Request) { connCh <- c },
+		OnMessage: func(*wskit.Conn, []byte) {
+			started <- struct{}{}
+			<-release
+		},
+	})
+	ws := dialWS(t, url)
+	defer func() {
+		close(release)
+		teardown(stop, []*websocket.Conn{ws})
+	}()
+
+	c := <-connCh
+	if err := ws.WriteMessage(websocket.TextMessage, []byte("hold")); err != nil {
+		t.Fatalf("write hold: %v", err)
+	}
+	<-started
+
+	start := time.Now()
+	c.CloseWithCode(wskit.CloseCodeRemoved, "bye")
+	expectCloseCode(t, ws, wskit.CloseCodeRemoved)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("关闭耗时 = %v, want < 2s", elapsed)
+	}
+}
+
+// TestFeatureOnConnectClose 校验 OnConnect 内发起关闭时连接能立即拆除，不被启动阶段的读 deadline 拖住
+func TestFeatureOnConnectClose(t *testing.T) {
+	_, url, stop := startHub(t, wskit.Config{ReadDeadline: 60 * time.Second}, wskit.Hooks{
+		OnConnect: func(c *wskit.Conn, _ *http.Request) {
+			c.CloseWithCode(wskit.CloseCodeRemoved, "early")
+		},
+	})
+	ws := dialWS(t, url)
+	defer teardown(stop, []*websocket.Conn{ws})
+
 	expectCloseCode(t, ws, wskit.CloseCodeRemoved)
 }
 
 // ---------------------------------------------------------------- 多端与多 tab
 
-// TestFeatureMultiTab 校验开启多 tab 后同一用户同一端可按不同 TabID 并存多条连接，并能按用户/端查询。
+// TestFeatureMultiTab 校验开启多 tab 后同一用户同一端可按不同 TabID 并存多条连接，并能按用户/端查询
 func TestFeatureMultiTab(t *testing.T) {
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
 		OnConnAuthn: testAuth,
@@ -587,7 +719,7 @@ func TestFeatureMultiTab(t *testing.T) {
 	}
 }
 
-// TestFeatureCustomTabID 验证 SetTabID 自定义解析（默认读 query，这里改为读请求头）。
+// TestFeatureCustomTabID 验证 SetTabID 自定义解析（默认读 query，这里改为读请求头）
 func TestFeatureCustomTabID(t *testing.T) {
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
 		OnConnAuthn: testAuth,
@@ -618,7 +750,7 @@ func TestFeatureCustomTabID(t *testing.T) {
 	}
 }
 
-// TestFeatureSingleConnEviction 校验未开启多 tab 时，同用户同端的新连接会顶替旧连接（关闭码 4000）。
+// TestFeatureSingleConnEviction 校验未开启多 tab 时，同用户同端的新连接会顶替旧连接（关闭码 4000）
 func TestFeatureSingleConnEviction(t *testing.T) {
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
 		OnConnAuthn: testAuth,
@@ -633,9 +765,57 @@ func TestFeatureSingleConnEviction(t *testing.T) {
 	waitCond(t, 3*time.Second, func() bool { return hub.Count() == 1 })
 }
 
+// TestFeatureReplacedFlushNotice 校验顶替时旧连接已入队的消息会先送达，随后收到带下线原因的 4000 关闭帧
+func TestFeatureReplacedFlushNotice(t *testing.T) {
+	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
+		OnConnAuthn: testAuth,
+	})
+	hub.SetClientType(queryClientType)
+
+	d1 := dialWSQuery(t, url, "uid=u1&client=web")
+	defer teardown(stop, []*websocket.Conn{d1})
+
+	waitCond(t, 3*time.Second, func() bool { return hub.Count() == 1 })
+
+	old := hub.ConnByUserClient("u1", "web")
+	if old == nil {
+		t.Fatal("未找到旧连接")
+	}
+	// 顶替前已入队的消息应被 closeFlush 送出
+	if err := old.SendText("notice"); err != nil {
+		t.Fatalf("SendText: %v", err)
+	}
+
+	d2 := dialWSQuery(t, url, "uid=u1&client=web")
+	defer func() { _ = d2.Close() }()
+
+	// 旧连接先收到已入队消息
+	if mt, data := readMsg(t, d1); mt != websocket.TextMessage || string(data) != "notice" {
+		t.Fatalf("旧连接先收到 = type:%d data:%q, want text notice", mt, data)
+	}
+
+	// 再收到 4000 及下线原因
+	_, _, err := d1.ReadMessage()
+	var closeErr *websocket.CloseError
+	if !errors.As(err, &closeErr) {
+		t.Fatalf("期望关闭帧, got err = %v", err)
+	}
+	if closeErr.Code != wskit.CloseCodeReplaced {
+		t.Fatalf("关闭码 = %d, want %d", closeErr.Code, wskit.CloseCodeReplaced)
+	}
+	if closeErr.Text != "replaced by a newer connection" {
+		t.Fatalf("关闭原因 = %q, want 顶替提示", closeErr.Text)
+	}
+
+	// 顶替后旧连接不再接受发送
+	if err := old.Send(wskit.Text("late")); !errors.Is(err, wskit.ErrConnClosed) {
+		t.Fatalf("顶替后 Send err = %v, want ErrConnClosed", err)
+	}
+}
+
 // ---------------------------------------------------------------- 发送 API
 
-// TestFeatureSendAPIs 校验 SendUser/SendUserClient/SendConn/SendMultiConn/SendMultiUser/SendFilter/SendAll 的投递范围。
+// TestFeatureSendAPIs 校验 SendUser/SendUserClient/SendConn/SendMultiConn/SendMultiUser/SendFilter/SendAll 的投递范围
 func TestFeatureSendAPIs(t *testing.T) {
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
 		OnConnAuthn: testAuth,
@@ -725,7 +905,7 @@ func TestFeatureSendAPIs(t *testing.T) {
 	expectNoMessage(t, u2web, 150*time.Millisecond)
 }
 
-// TestFeatureSendNotFound 校验各发送 API 在目标不存在时返回 ErrConnNotFound。
+// TestFeatureSendNotFound 校验各发送 API 在目标不存在时返回 ErrConnNotFound
 func TestFeatureSendNotFound(t *testing.T) {
 	hub, _, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{})
 	defer stop()
@@ -746,7 +926,7 @@ func TestFeatureSendNotFound(t *testing.T) {
 
 // ---------------------------------------------------------------- 保护机制
 
-// TestFeatureSlowConsumer 校验 handler 队列积压超限时按慢消费者（关闭码 4003）断开连接。
+// TestFeatureSlowConsumer 校验 handler 队列积压超限时按慢消费者（关闭码 4003）断开连接
 func TestFeatureSlowConsumer(t *testing.T) {
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
@@ -783,12 +963,11 @@ func TestFeatureSlowConsumer(t *testing.T) {
 	_ = ws.WriteMessage(websocket.TextMessage, []byte("queued"))
 	_ = ws.WriteMessage(websocket.TextMessage, []byte("overflow"))
 
-	// 已知竞态（见 ws.txt）：慢消费者由 readPump 自身触发关闭后立即返回，
-	// remove 可能在 writePump 写出关闭帧之前关闭底层连接，客户端会收到 1006。
-	expectCloseCodeOneOf(t, ws, wskit.CloseCodeSlowConsumer, websocket.CloseAbnormalClosure)
+	// 慢消费者走强制关闭：关闭帧立即写出，客户端应稳定收到 4003
+	expectCloseCode(t, ws, wskit.CloseCodeSlowConsumer)
 }
 
-// TestFeatureReadLimit 校验单条消息超过 ReadLimit 时连接以 1009（消息过大）关闭。
+// TestFeatureReadLimit 校验单条消息超过 ReadLimit 时连接以 1009（消息过大）关闭
 func TestFeatureReadLimit(t *testing.T) {
 	_, url, stop := startHub(t, wskit.Config{
 		ReadDeadline: 10 * time.Second,
@@ -803,7 +982,7 @@ func TestFeatureReadLimit(t *testing.T) {
 	expectCloseCode(t, ws, websocket.CloseMessageTooBig)
 }
 
-// TestFeatureHandlerConcurrency 校验同一连接的多条消息可按 HandlerConcurrency 配置并发处理。
+// TestFeatureHandlerConcurrency 校验同一连接的多条消息可按 HandlerConcurrency 配置并发处理
 func TestFeatureHandlerConcurrency(t *testing.T) {
 	const n = 4
 	hub, url, stop := startHub(t, wskit.Config{
@@ -846,7 +1025,7 @@ func TestFeatureHandlerConcurrency(t *testing.T) {
 	handled.Wait()
 }
 
-// TestFeatureHandlerPanicRecovered 校验 handler 中的 panic 被捕获后，连接仍能继续处理后续消息。
+// TestFeatureHandlerPanicRecovered 校验 handler 中的 panic 被捕获后，连接仍能继续处理后续消息
 func TestFeatureHandlerPanicRecovered(t *testing.T) {
 	hub, url, stop := startHub(t, wskit.Config{
 		ReadDeadline:       10 * time.Second,

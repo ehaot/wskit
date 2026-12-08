@@ -15,9 +15,9 @@ import (
 )
 
 // 本文件是纯逻辑/轻量单元测试：消息构造、ConnMeta、错误码、连接访问器、
-// 关闭码截断、路由上下文与路由覆盖。
+// 关闭码截断、路由上下文与路由覆盖
 
-// TestUnitMessageConstructors 校验 Text/TextRaw/Binary/JSON 的消息类型与内容、TextRaw 零拷贝、以及不可序列化值的错误。
+// TestUnitMessageConstructors 校验 Text/TextRaw/Binary/JSON 的消息类型与内容、TextRaw 零拷贝、以及不可序列化值的错误
 func TestUnitMessageConstructors(t *testing.T) {
 	m := wskit.Text("hi")
 	if m.Type != websocket.TextMessage || string(m.Data) != "hi" {
@@ -56,7 +56,7 @@ func TestUnitMessageConstructors(t *testing.T) {
 	}
 }
 
-// TestUnitConnMetaSlotKey 校验 ConnMeta.SlotKey 在单 tab 与多 tab 下的槽位键生成规则。
+// TestUnitConnMetaSlotKey 校验 ConnMeta.SlotKey 在单 tab 与多 tab 下的槽位键生成规则
 func TestUnitConnMetaSlotKey(t *testing.T) {
 	base := wskit.ConnMeta{ClientType: "web"}
 	if got := base.SlotKey(); got != "web" {
@@ -76,7 +76,7 @@ func TestUnitConnMetaSlotKey(t *testing.T) {
 	}
 }
 
-// TestUnitErrorsAndCloseCodes 校验导出错误互不相同，且 4 个自定义关闭码固定为 4000-4003。
+// TestUnitErrorsAndCloseCodes 校验导出错误互不相同，且 4 个自定义关闭码固定为 4000-4003
 func TestUnitErrorsAndCloseCodes(t *testing.T) {
 	errs := []error{
 		wskit.ErrClosed,
@@ -114,7 +114,7 @@ func TestUnitErrorsAndCloseCodes(t *testing.T) {
 	}
 }
 
-// TestUnitConnAccessors 校验连接元信息与连接级 KV 的语义。
+// TestUnitConnAccessors 校验连接元信息与连接级 KV 的语义
 func TestUnitConnAccessors(t *testing.T) {
 	connCh := make(chan *wskit.Conn, 1)
 	reqCh := make(chan *http.Request, 1)
@@ -153,7 +153,7 @@ func TestUnitConnAccessors(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("OnConnect 未携带 request")
 	}
-	if c.IsClosed() {
+	if c.IsSendClosed() {
 		t.Fatal("新连接不应处于关闭状态")
 	}
 
@@ -172,10 +172,10 @@ func TestUnitConnAccessors(t *testing.T) {
 	}
 
 	_ = ws.Close()
-	waitCond(t, 3*time.Second, func() bool { return c.IsClosed() })
+	waitCond(t, 3*time.Second, func() bool { return c.IsSendClosed() })
 }
 
-// TestUnitCloseReasonTruncation 校验超长关闭原因会按 UTF-8 边界截断到 123 字节内。
+// TestUnitCloseReasonTruncation 校验超长关闭原因会按 UTF-8 边界截断到 123 字节内
 func TestUnitCloseReasonTruncation(t *testing.T) {
 	connCh := make(chan *wskit.Conn, 1)
 	_, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
@@ -192,12 +192,9 @@ func TestUnitCloseReasonTruncation(t *testing.T) {
 	}
 
 	reason := strings.Repeat("中", 100) // 300 字节，必然超长
-	if err := c.CloseWithCode(wskit.CloseCodeRemoved, reason); err != nil {
-		t.Fatalf("CloseWithCode: %v", err)
-	}
-	if !c.IsClosed() {
-		t.Fatal("CloseWithCode 后 IsClosed 应为 true")
-	}
+	c.CloseWithCode(wskit.CloseCodeRemoved, reason)
+	// IsSendClosed 表示已不再接受发送，需等待 jobs 排空完成后才置位
+	waitCond(t, 3*time.Second, func() bool { return c.IsSendClosed() })
 
 	_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
 	var ce *websocket.CloseError
@@ -222,7 +219,7 @@ func TestUnitCloseReasonTruncation(t *testing.T) {
 	}
 }
 
-// TestUnitCloseIdempotent 校验重复关闭不会改写首次关闭码。
+// TestUnitCloseIdempotent 校验重复关闭不会改写首次关闭码
 func TestUnitCloseIdempotent(t *testing.T) {
 	connCh := make(chan *wskit.Conn, 1)
 	_, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
@@ -238,16 +235,12 @@ func TestUnitCloseIdempotent(t *testing.T) {
 		t.Fatal("OnConnect 未回调")
 	}
 
-	if err := c.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	if err := c.CloseWithCode(wskit.CloseCodeReplaced, "again"); err != nil {
-		t.Fatalf("重复 CloseWithCode: %v", err)
-	}
+	c.Close()
+	c.CloseWithCode(wskit.CloseCodeReplaced, "again")
 	expectCloseCode(t, ws, websocket.CloseNormalClosure)
 }
 
-// TestUnitContextBind 校验 Context 的 Route/Data/Bind 行为，包括缺省 data 与非法 JSON。
+// TestUnitContextBind 校验 Context 的 Route/Data/Bind 行为，包括缺省 data 与非法 JSON
 func TestUnitContextBind(t *testing.T) {
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{})
 	defer stop()
@@ -308,7 +301,7 @@ func TestUnitContextBind(t *testing.T) {
 	}
 }
 
-// TestUnitRouterOverride 校验同一路由重复注册时以后注册的 handler 为准。
+// TestUnitRouterOverride 校验同一路由重复注册时以后注册的 handler 为准
 func TestUnitRouterOverride(t *testing.T) {
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{})
 	defer stop()

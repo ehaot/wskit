@@ -13,10 +13,10 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// 集群相关测试统一使用真实 Redis（redisx 注册表 + Pub/Sub 转发器）。
-// 未设置 WSKIT_BENCH_REDIS_ADDR 时自动 Skip。
+// 集群相关测试统一使用真实 Redis（redisx 注册表 + Pub/Sub 转发器）
+// 未设置 WSKIT_BENCH_REDIS_ADDR 时自动 Skip
 
-// startClusterHubWith 按指定配置启动一个集群节点。
+// startClusterHubWith 按指定配置启动一个集群节点
 func startClusterHubWith(t *testing.T, cfg wskit.Config, nodeID string, reg wskit.IConnRegistry,
 	fwd wskit.IForwarder, hooks wskit.Hooks) (*wskit.Hub, string, func()) {
 	t.Helper()
@@ -30,11 +30,11 @@ func startClusterHubWith(t *testing.T, cfg wskit.Config, nodeID string, reg wski
 	}))
 	return hub, wsURL(srv.URL), func() {
 		srv.Close()
-		_ = hub.Close(nil)
+		_ = hub.Close(context.Background())
 	}
 }
 
-// TestFeatureClusterCrossNodeSend 覆盖 A 节点向 B 节点连接的各类发送路径。
+// TestFeatureClusterCrossNodeSend 覆盖 A 节点向 B 节点连接的各类发送路径
 func TestFeatureClusterCrossNodeSend(t *testing.T) {
 	cli, prefix := newTestRedis(t)
 	opt := redisx.WithKeyPrefix(prefix)
@@ -145,7 +145,7 @@ func TestFeatureClusterCrossNodeSend(t *testing.T) {
 	}
 }
 
-// TestFeatureClusterKick 验证同用户同端在另一节点重连时，旧连接会被跨节点 kick。
+// TestFeatureClusterKick 验证同用户同端在另一节点重连时，旧连接会被跨节点 kick
 func TestFeatureClusterKick(t *testing.T) {
 	cli, prefix := newTestRedis(t)
 	opt := redisx.WithKeyPrefix(prefix)
@@ -181,7 +181,7 @@ func TestFeatureClusterKick(t *testing.T) {
 	}
 }
 
-// TestFeatureClusterRenewMissEvict 验证注册表条目丢失后，连续续期未命中达到阈值按 4002 驱逐。
+// TestFeatureClusterRenewMissEvict 验证注册表条目丢失后，连续续期未命中达到阈值按 4002 驱逐
 func TestFeatureClusterRenewMissEvict(t *testing.T) {
 	cli, prefix := newTestRedis(t)
 	opt := redisx.WithKeyPrefix(prefix)
@@ -204,7 +204,7 @@ func TestFeatureClusterRenewMissEvict(t *testing.T) {
 		return err == nil && len(metas) == 1
 	})
 
-	// 模拟注册表条目丢失（TTL 过期或键被清理）：删除本前缀下的 conn hash。
+	// 模拟注册表条目丢失（TTL 过期或键被清理）：删除本前缀下的 conn hash
 	iter := cli.Scan(ctx, 0, prefix+":conn:*", 100).Iterator()
 	deleted := 0
 	for iter.Next(ctx) {
@@ -220,7 +220,7 @@ func TestFeatureClusterRenewMissEvict(t *testing.T) {
 }
 
 // TestFeatureClusterRenewReplaced 验证用户槽位被其它连接抢占后，即使旧 conn 键仍在、
-// 跨节点 kick 丢失，原连接也会在续期未命中达到阈值后按 4002 驱逐。
+// 跨节点 kick 丢失，原连接也会在续期未命中达到阈值后按 4002 驱逐
 func TestFeatureClusterRenewReplaced(t *testing.T) {
 	cli, prefix := newTestRedis(t)
 	opt := redisx.WithKeyPrefix(prefix)
@@ -257,7 +257,7 @@ func TestFeatureClusterRenewReplaced(t *testing.T) {
 	expectCloseCode(t, ws, wskit.CloseCodeRouteMismatch)
 }
 
-// TestFeatureClusterNodeID 验证节点 ID 的设置、迁移与有连接时的不可变语义。
+// TestFeatureClusterNodeID 验证节点 ID 的设置、迁移与有连接时的不可变语义
 func TestFeatureClusterNodeID(t *testing.T) {
 	cli, prefix := newTestRedis(t)
 	opt := redisx.WithKeyPrefix(prefix)

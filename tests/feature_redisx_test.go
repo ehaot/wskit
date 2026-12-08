@@ -9,8 +9,8 @@ import (
 	"github.com/ehaot/wskit/redisx"
 )
 
-// 本文件针对 redisx 子模块做功能测试，全部使用真实 Redis。
-// 未设置 WSKIT_BENCH_REDIS_ADDR 时自动 Skip；每个用例使用独立 key 前缀并在结束时清理。
+// 本文件针对 redisx 子模块做功能测试，全部使用真实 Redis
+// 未设置 WSKIT_BENCH_REDIS_ADDR 时自动 Skip；每个用例使用独立 key 前缀并在结束时清理
 
 func mustRegister(t *testing.T, ctx context.Context, reg *redisx.RedisRegistry, m wskit.ConnMeta) *wskit.ConnMeta {
 	t.Helper()
@@ -21,7 +21,7 @@ func mustRegister(t *testing.T, ctx context.Context, reg *redisx.RedisRegistry, 
 	return ev
 }
 
-// TestFeatureRedisRegistryLifecycle 覆盖注册、查询、续期、注销的完整生命周期。
+// TestFeatureRedisRegistryLifecycle 覆盖注册、查询、续期、注销的完整生命周期
 func TestFeatureRedisRegistryLifecycle(t *testing.T) {
 	cli, prefix := newTestRedis(t)
 	ctx := context.Background()
@@ -86,7 +86,7 @@ func TestFeatureRedisRegistryLifecycle(t *testing.T) {
 	}
 }
 
-// TestFeatureRedisRegistryEviction 覆盖同用户同槽位新连接顶替旧连接。
+// TestFeatureRedisRegistryEviction 覆盖同用户同槽位新连接顶替旧连接
 func TestFeatureRedisRegistryEviction(t *testing.T) {
 	cli, prefix := newTestRedis(t)
 	ctx := context.Background()
@@ -124,7 +124,7 @@ func TestFeatureRedisRegistryEviction(t *testing.T) {
 	}
 }
 
-// TestFeatureRedisRegistryAnonymous 覆盖匿名连接不写用户索引。
+// TestFeatureRedisRegistryAnonymous 覆盖匿名连接不写用户索引
 func TestFeatureRedisRegistryAnonymous(t *testing.T) {
 	cli, prefix := newTestRedis(t)
 	ctx := context.Background()
@@ -142,7 +142,7 @@ func TestFeatureRedisRegistryAnonymous(t *testing.T) {
 	}
 }
 
-// TestFeatureRedisRegistryStaleCleanup 覆盖查询时自动清理已过期的索引项。
+// TestFeatureRedisRegistryStaleCleanup 覆盖查询时自动清理已过期的索引项
 func TestFeatureRedisRegistryStaleCleanup(t *testing.T) {
 	cli, prefix := newTestRedis(t)
 	ctx := context.Background()
@@ -171,7 +171,7 @@ func TestFeatureRedisRegistryStaleCleanup(t *testing.T) {
 	}
 }
 
-// TestFeatureRedisRegistryRenewAfterLoss 覆盖条目丢失后续期返回未命中。
+// TestFeatureRedisRegistryRenewAfterLoss 覆盖条目丢失后续期返回未命中
 func TestFeatureRedisRegistryRenewAfterLoss(t *testing.T) {
 	cli, prefix := newTestRedis(t)
 	ctx := context.Background()
@@ -189,8 +189,8 @@ func TestFeatureRedisRegistryRenewAfterLoss(t *testing.T) {
 	}
 }
 
-// TestFeatureRedisRegistryRenewReplaced 覆盖用户槽位被其它连接抢占后续期返回未命中。
-// 即使旧连接的 conn 键仍然存在（模拟跨节点 kick 丢失），也必须能识别出已被顶替。
+// TestFeatureRedisRegistryRenewReplaced 覆盖用户槽位被其它连接抢占后续期返回未命中
+// 即使旧连接的 conn 键仍然存在（模拟跨节点 kick 丢失），也必须能识别出已被顶替
 func TestFeatureRedisRegistryRenewReplaced(t *testing.T) {
 	cli, prefix := newTestRedis(t)
 	ctx := context.Background()
@@ -210,8 +210,8 @@ func TestFeatureRedisRegistryRenewReplaced(t *testing.T) {
 	}
 }
 
-// TestFeatureRedisRegistryRenewIndexMissing 覆盖用户索引缺失时退化为按 conn 键判定。
-// 索引过期不代表连接被顶替，不能据此驱逐健康连接。
+// TestFeatureRedisRegistryRenewIndexMissing 覆盖用户索引缺失时退化为按 conn 键判定
+// 索引过期不代表连接被顶替，不能据此驱逐健康连接
 func TestFeatureRedisRegistryRenewIndexMissing(t *testing.T) {
 	cli, prefix := newTestRedis(t)
 	ctx := context.Background()
@@ -228,7 +228,7 @@ func TestFeatureRedisRegistryRenewIndexMissing(t *testing.T) {
 	}
 }
 
-// TestFeatureRedisRegistryRenewAnonymous 覆盖匿名连接只按 conn 键是否存在判定续期。
+// TestFeatureRedisRegistryRenewAnonymous 覆盖匿名连接只按 conn 键是否存在判定续期
 func TestFeatureRedisRegistryRenewAnonymous(t *testing.T) {
 	cli, prefix := newTestRedis(t)
 	ctx := context.Background()
@@ -248,7 +248,7 @@ func TestFeatureRedisRegistryRenewAnonymous(t *testing.T) {
 }
 
 // TestFeatureRedisRegistryRenewHealMissingKey 覆盖用户索引整键丢失后的自愈：
-// Renew 应补写回本连接槽位并恢复 TTL，LookupByUser 能重新查到该连接。
+// Renew 应补写回本连接槽位并恢复 TTL，LookupByUser 能重新查到该连接
 func TestFeatureRedisRegistryRenewHealMissingKey(t *testing.T) {
 	cli, prefix := newTestRedis(t)
 	ctx := context.Background()
@@ -281,7 +281,7 @@ func TestFeatureRedisRegistryRenewHealMissingKey(t *testing.T) {
 }
 
 // TestFeatureRedisRegistryRenewHealMissingSlot 覆盖仅丢失本连接槽位的情况：
-// 自愈只补回本槽位，同用户其它槽位保持不变。
+// 自愈只补回本槽位，同用户其它槽位保持不变
 func TestFeatureRedisRegistryRenewHealMissingSlot(t *testing.T) {
 	cli, prefix := newTestRedis(t)
 	ctx := context.Background()
@@ -313,7 +313,7 @@ func TestFeatureRedisRegistryRenewHealMissingSlot(t *testing.T) {
 }
 
 // TestFeatureRedisRegistryRenewHealSkipAfterConnLoss 覆盖连接记录已丢失时不执行自愈：
-// 已失效的连接不得把槽位重新写回用户索引。
+// 已失效的连接不得把槽位重新写回用户索引
 func TestFeatureRedisRegistryRenewHealSkipAfterConnLoss(t *testing.T) {
 	cli, prefix := newTestRedis(t)
 	ctx := context.Background()
@@ -345,7 +345,7 @@ func drainStrings(ch chan string) {
 	}
 }
 
-// waitPublish 反复发布直到收到期望消息，规避 Pub/Sub 订阅建立期的竞态。
+// waitPublish 反复发布直到收到期望消息，规避 Pub/Sub 订阅建立期的竞态
 func waitPublish(t *testing.T, publish func(), got chan string, want string) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
@@ -362,7 +362,7 @@ func waitPublish(t *testing.T, publish func(), got chan string, want string) {
 	t.Fatalf("未收到 Redis 转发消息 %q", want)
 }
 
-// TestFeatureRedisForwarder 覆盖私有频道投递、广播、退订与关闭。
+// TestFeatureRedisForwarder 覆盖私有频道投递、广播、退订与关闭
 func TestFeatureRedisForwarder(t *testing.T) {
 	cli, prefix := newTestRedis(t)
 	ctx := context.Background()
@@ -435,7 +435,7 @@ func TestFeatureRedisForwarder(t *testing.T) {
 	}
 }
 
-// TestFeatureRedisOption 覆盖 TTL 下限钳制、默认 TTL 与 Provider 组装。
+// TestFeatureRedisOption 覆盖 TTL 下限钳制、默认 TTL 与 Provider 组装
 func TestFeatureRedisOption(t *testing.T) {
 	cli, prefix := newTestRedis(t)
 	ctx := context.Background()

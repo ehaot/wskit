@@ -15,12 +15,12 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// 本文件是功能测试使用的公共 helper。
+// 本文件是功能测试使用的公共 helper
 //
 // 基准测试在 tests/bench 包内；集群相关测试统一使用真实 Redis（redisx），
-// 未配置 WSKIT_BENCH_REDIS_ADDR 时自动 Skip。
+// 未配置 WSKIT_BENCH_REDIS_ADDR 时自动 Skip
 
-// teardown 先停服务端再关客户端：由服务端先发 FIN，客户端不进入 TIME_WAIT。
+// teardown 先停服务端再关客户端：由服务端先发 FIN，客户端不进入 TIME_WAIT
 func teardown(stop func(), clients []*websocket.Conn) {
 	stop()
 	closeAll(clients)
@@ -36,7 +36,7 @@ func newDialer() *websocket.Dialer {
 	}
 }
 
-// startHub 启动一个 wskit Hub 的 httptest 服务。
+// startHub 启动一个 wskit Hub 的 httptest 服务
 func startHub(tb testing.TB, cfg wskit.Config, hooks wskit.Hooks) (*wskit.Hub, string, func()) {
 	tb.Helper()
 	hub := wskit.NewWithConfig(cfg)
@@ -46,7 +46,7 @@ func startHub(tb testing.TB, cfg wskit.Config, hooks wskit.Hooks) (*wskit.Hub, s
 	}))
 	return hub, wsURL(srv.URL), func() {
 		srv.Close()
-		_ = hub.Close(nil)
+		_ = hub.Close(context.Background())
 	}
 }
 
@@ -56,9 +56,9 @@ func closeAll(conns []*websocket.Conn) {
 	}
 }
 
-// newTestRedis 连接测试用 Redis，并返回本次用例独立的 key 前缀。
+// newTestRedis 连接测试用 Redis，并返回本次用例独立的 key 前缀
 //
-// 用例结束时会按前缀清理写入的 key；未配置或连不上时直接 Skip。
+// 用例结束时会按前缀清理写入的 key；未配置或连不上时直接 Skip
 func newTestRedis(t *testing.T) (redis.UniversalClient, string) {
 	t.Helper()
 	addr := os.Getenv("WSKIT_BENCH_REDIS_ADDR")
@@ -85,7 +85,7 @@ func newTestRedis(t *testing.T) (redis.UniversalClient, string) {
 	return cli, prefix
 }
 
-// cleanupRedisPrefix 按前缀清理本次测试写入的 key。
+// cleanupRedisPrefix 按前缀清理本次测试写入的 key
 func cleanupRedisPrefix(cli redis.UniversalClient, prefix string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

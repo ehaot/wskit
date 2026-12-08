@@ -1,13 +1,13 @@
 package bench
 
-// 本文件是 wskit 与 melody（github.com/olahol/melody）的横向对比基准。
+// 本文件是 wskit 与 melody（github.com/olahol/melody）的横向对比基准
 //
 // 两边都是真实 TCP + 真实 WebSocket 握手 + 真实回显链路：
 //   - wskit：OnMessage 中 c.Send 回写同一条消息
 //   - melody：HandleMessage 中 s.Write 回写同一条消息
 //
 // 覆盖指标：执行时间（ns/op）、内存分配（B/op、allocs/op）、
-// 每连接内存占用、并发扩展（msg/s）、最大连接数。
+// 每连接内存占用、并发扩展（msg/s）、最大连接数
 
 import (
 	"net/http"
@@ -22,10 +22,10 @@ import (
 	"github.com/olahol/melody"
 )
 
-// comparePayload 是两边共用的回显负载，约 45 字节。
+// comparePayload 是两边共用的回显负载，约 45 字节
 const comparePayload = `{"hello":"wskit","n":1234567890}`
 
-// compareImpl 描述一个被测实现。
+// compareImpl 描述一个被测实现
 type compareImpl struct {
 	name  string
 	start func(tb testing.TB) (url string, stop func())
@@ -38,7 +38,7 @@ func compareImpls() []compareImpl {
 	}
 }
 
-// startWskitEcho 启动 wskit 回显服务。
+// startWskitEcho 启动 wskit 回显服务
 func startWskitEcho(tb testing.TB) (string, func()) {
 	tb.Helper()
 	hub := wskit.NewWithConfig(wskit.Config{
@@ -59,7 +59,7 @@ func startWskitEcho(tb testing.TB) (string, func()) {
 	}
 }
 
-// startMelodyEcho 启动 melody 回显服务，配置与 melody 默认值一致。
+// startMelodyEcho 启动 melody 回显服务，配置与 melody 默认值一致
 func startMelodyEcho(tb testing.TB) (string, func()) {
 	tb.Helper()
 	m := melody.New()
@@ -75,7 +75,7 @@ func startMelodyEcho(tb testing.TB) (string, func()) {
 	}
 }
 
-// dialCompare 建立一条对比用连接，并清除读超时（基准自行控制生命周期）。
+// dialCompare 建立一条对比用连接，并清除读超时（基准自行控制生命周期）
 func dialCompare(tb testing.TB, url string) *websocket.Conn {
 	tb.Helper()
 	c, _, err := newDialer().Dial(url, nil)
@@ -86,7 +86,7 @@ func dialCompare(tb testing.TB, url string) *websocket.Conn {
 	return c
 }
 
-// BenchmarkCompareEcho 单连接一问一答的执行时间与内存分配。
+// BenchmarkCompareEcho 单连接一问一答的执行时间与内存分配
 func BenchmarkCompareEcho(b *testing.B) {
 	payload := []byte(comparePayload)
 	for _, impl := range compareImpls() {
@@ -118,7 +118,7 @@ func BenchmarkCompareEcho(b *testing.B) {
 	}
 }
 
-// TestCompareThroughput 并发扩展：不同连接数下的回显吞吐（msg/s）。
+// TestCompareThroughput 并发扩展：不同连接数下的回显吞吐（msg/s）
 func TestCompareThroughput(t *testing.T) {
 	const perConn = 300
 	for _, impl := range compareImpls() {
@@ -132,7 +132,7 @@ func TestCompareThroughput(t *testing.T) {
 	}
 }
 
-// runEchoLoad 建立 n 条连接，每条连接串行发 perConn 条并等待回显。
+// runEchoLoad 建立 n 条连接，每条连接串行发 perConn 条并等待回显
 func runEchoLoad(t *testing.T, url string, n, perConn int) (float64, time.Duration) {
 	t.Helper()
 	clients := dialN(t, url, n)
@@ -167,10 +167,10 @@ func runEchoLoad(t *testing.T, url string, n, perConn int) (float64, time.Durati
 	return float64(n*perConn) / elapsed.Seconds(), elapsed
 }
 
-// TestCompareMemoryPerConnection 每连接堆/栈内存与协程数。
+// TestCompareMemoryPerConnection 每连接堆/栈内存与协程数
 //
 // 注意：客户端与服务端同进程，堆/栈增量包含客户端连接的固定开销；
-// 两种实现的客户端开销相同，因此差值可直接横向比较，绝对值偏高。
+// 两种实现的客户端开销相同，因此差值可直接横向比较，绝对值偏高
 func TestCompareMemoryPerConnection(t *testing.T) {
 	n := envInt("BENCH_COMPARE_MEM_CONNS", 1000)
 	for _, impl := range compareImpls() {
@@ -201,7 +201,7 @@ func TestCompareMemoryPerConnection(t *testing.T) {
 	}
 }
 
-// TestCompareMaxConnections 最大连接数（受本机端口与系统资源限制）。
+// TestCompareMaxConnections 最大连接数（受本机端口与系统资源限制）
 func TestCompareMaxConnections(t *testing.T) {
 	limit := envInt("BENCH_COMPARE_MAX_CONNS", 1000)
 	for _, impl := range compareImpls() {

@@ -15,7 +15,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// envInt 读取可覆盖的测试规模参数。
+// envInt 读取可覆盖的测试规模参数
 func envInt(key string, def int) int {
 	if v := os.Getenv(key); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
@@ -25,7 +25,7 @@ func envInt(key string, def int) int {
 	return def
 }
 
-// TestParams 输出本次测试的必需环境参数。
+// TestParams 输出本次测试的必需环境参数
 func TestParams(t *testing.T) {
 	t.Logf("go=%s os=%s arch=%s cpu=%d gomaxprocs=%d",
 		runtime.Version(), runtime.GOOS, runtime.GOARCH, runtime.NumCPU(), runtime.GOMAXPROCS(0))
@@ -95,7 +95,7 @@ func measureMemory(t *testing.T, n int, start func() (string, func())) {
 		n, heapKB, heapKB/float64(n), stackKB, stackKB/float64(n), sysKB, g1-g0, float64(g1-g0)/float64(n))
 }
 
-// TestMemoryPerConnection 测量不同配置下的每连接内存与协程开销。
+// TestMemoryPerConnection 测量不同配置下的每连接内存与协程开销
 func TestMemoryPerConnection(t *testing.T) {
 	n := envInt("BENCH_MEM_CONNS", 1000)
 	cases := []struct {
@@ -137,9 +137,9 @@ func TestMemoryPerConnection(t *testing.T) {
 
 // ---------------------------------------------------------------- 最大连接数
 
-// TestMaxConnections 持续建连直到失败或达到上限，报告可承载的连接数与内存。
+// TestMaxConnections 持续建连直到失败或达到上限，报告可承载的连接数与内存
 //
-// 上限由 BENCH_MAX_CONNS 控制，默认 5000；结果同时受 OS 句柄与客户端临时端口限制。
+// 上限由 BENCH_MAX_CONNS 控制，默认 5000；结果同时受 OS 句柄与客户端临时端口限制
 func TestMaxConnections(t *testing.T) {
 	limit := envInt("BENCH_MAX_CONNS", 5000)
 	var set serverConns
@@ -182,7 +182,7 @@ func TestMaxConnections(t *testing.T) {
 		heapMB, heapKBPer, g1-g0, float64(g1-g0)/float64(len(conns)))
 
 	// 分批由服务端主动关闭：一次性拆除上万条连接会让大量协程同时就绪，
-	// 触发 Go runtime 的 10000 线程上限（thread exhaustion）。
+	// 触发 Go runtime 的 10000 线程上限（thread exhaustion）
 	sconns := set.wait(t, len(conns), 30*time.Second)
 	for i := 0; i < len(sconns); i += 500 {
 		end := min(i+500, len(sconns))
@@ -199,7 +199,7 @@ func TestMaxConnections(t *testing.T) {
 
 // ---------------------------------------------------------------- 并发扩展性
 
-// TestConcurrencyScaling 固定每条连接的消息数，观察吞吐随连接数的变化。
+// TestConcurrencyScaling 固定每条连接的消息数，观察吞吐随连接数的变化
 func TestConcurrencyScaling(t *testing.T) {
 	const (
 		msgs  = 1000
@@ -248,7 +248,7 @@ func TestConcurrencyScaling(t *testing.T) {
 	}
 }
 
-// TestHandlerConcurrencyScaling 慢 handler 下调整 HandlerConcurrency，观察并发处理上限。
+// TestHandlerConcurrencyScaling 慢 handler 下调整 HandlerConcurrency，观察并发处理上限
 func TestHandlerConcurrencyScaling(t *testing.T) {
 	const (
 		conns     = 8

@@ -1,4 +1,4 @@
-// Package bench 是 wskit 的基准测试与容量测试集合（独立于 tests 下的功能测试）。
+// Package bench 是 wskit 的基准测试与容量测试集合（独立于 tests 下的功能测试）
 //
 // 文件划分：
 //   - bench_test.go         单机模式的接收/发送类基准（原始文本、原始 JSON、路由、二进制）
@@ -14,21 +14,22 @@
 //	BENCH_MAX_CONNS=10000 go test -run TestMaxConnections -v -timeout 20m
 //
 // 注意：
-//   - 跑基准时必须加 -run '^$'，否则容量测试（TestXxx）也会一起执行。
+//   - 跑基准时必须加 -run '^$'，否则容量测试（TestXxx）也会一起执行
 //   - 本机时钟分辨率约 0.5ms，bench 内所有单轮负载都刻意做到 10ms 以上，
-//     避免出现 elapsed=0、msg/s=+Inf。
+//     避免出现 elapsed=0、msg/s=+Inf
 //   - 拆除顺序为先停服务端再关客户端，避免客户端进入 TIME_WAIT；
-//     本机动态端口仅 16384 个，反复由客户端主动关闭会很快耗尽。
+//     本机动态端口仅 16384 个，反复由客户端主动关闭会很快耗尽
 //
 // 说明：
 //   - 客户端与服务端同进程运行，客户端同样使用 gorilla/websocket，
-//     因此内存绝对值包含客户端开销，适合横向比较而非当作服务端上限。
+//     因此内存绝对值包含客户端开销，适合横向比较而非当作服务端上限
 //   - 每个基准内部循环 b.N 轮，每轮固定处理 recvConns*recvMsgs 条消息，
-//     自报 msg/s、ns/msg、B/msg、allocs/msg 四个指标。
+//     自报 msg/s、ns/msg、B/msg、allocs/msg 四个指标
 package bench
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -48,7 +49,7 @@ const (
 	sendConns = 32   // 发送类基准的连接数
 
 	// 本机时钟分辨率约 0.5ms（虚拟化环境），单轮耗时必须远大于该值，
-	// 否则会出现 elapsed=0 导致 msg/s=+Inf。以下调用次数对应单轮 10~60ms。
+	// 否则会出现 elapsed=0 导致 msg/s=+Inf。以下调用次数对应单轮 10~60ms
 	sendCallsConn      = 4000 // SendConn 每轮调用次数（单发，每次只产生 1 条消息）
 	sendCallsBroadcast = 200  // SendAll/SendUser/SendMultiConn 每轮调用次数（每次覆盖全部连接）
 
@@ -63,10 +64,10 @@ var (
 	binaryPayload  = bytes.Repeat([]byte{0x01}, 64)
 )
 
-// waiter 用于等待一轮消息全部被处理完成。
+// waiter 用于等待一轮消息全部被处理完成
 //
 // 用带缓冲 channel 代替「原子计数 + 轮询 sleep」：Windows 下 time.Sleep 的
-// 定时器粒度约 15.6ms，轮询会把低消息量场景的耗时放大一个数量级。
+// 定时器粒度约 15.6ms，轮询会把低消息量场景的耗时放大一个数量级
 type waiter struct{ ch chan struct{} }
 
 func newWaiter(capHint int) *waiter { return &waiter{ch: make(chan struct{}, capHint)} }
@@ -91,7 +92,7 @@ func (w *waiter) wait(tb testing.TB, n int) {
 	}
 }
 
-// serverConns 收集服务端 Conn 引用，用于发送类基准。
+// serverConns 收集服务端 Conn 引用，用于发送类基准
 type serverConns struct {
 	mu   sync.Mutex
 	list []*wskit.Conn
@@ -123,10 +124,10 @@ func (s *serverConns) wait(tb testing.TB, n int, timeout time.Duration) []*wskit
 	return append([]*wskit.Conn(nil), s.list...)
 }
 
-// teardown 先停服务端再关客户端：由服务端先发 FIN，客户端不进入 TIME_WAIT。
+// teardown 先停服务端再关客户端：由服务端先发 FIN，客户端不进入 TIME_WAIT
 //
 // Windows 动态端口只有 16384 个，若每轮都由客户端主动关闭，反复跑用例会很快
-// 耗尽临时端口并出现 connectex: Only one usage of each socket address。
+// 耗尽临时端口并出现 connectex: Only one usage of each socket address
 func teardown(stop func(), clients []*websocket.Conn) {
 	stop()
 	closeAll(clients)
@@ -142,9 +143,9 @@ func newDialer() *websocket.Dialer {
 	}
 }
 
-// startHub 启动一个 wskit Hub 的 httptest 服务。
+// startHub 启动一个 wskit Hub 的 httptest 服务
 //
-// BENCH_SEND_QUEUE 可覆盖 SendQueueSize，用于验证发送队列深度对突发的影响。
+// BENCH_SEND_QUEUE 可覆盖 SendQueueSize，用于验证发送队列深度对突发的影响
 func startHub(tb testing.TB, cfg wskit.Config, hooks wskit.Hooks) (*wskit.Hub, string, func()) {
 	tb.Helper()
 	if v := envInt("BENCH_SEND_QUEUE", 0); v > 0 {
@@ -175,7 +176,7 @@ func dialN(tb testing.TB, url string, n int) []*websocket.Conn {
 	return conns
 }
 
-// dialNWithTabs 为多 tab 场景建立连接，每个连接带不同 tab 参数。
+// dialNWithTabs 为多 tab 场景建立连接，每个连接带不同 tab 参数
 func dialNWithTabs(tb testing.TB, url string, n int) []*websocket.Conn {
 	tb.Helper()
 	d := newDialer()
@@ -196,7 +197,7 @@ func closeAll(conns []*websocket.Conn) {
 	}
 }
 
-// startReaders 启动客户端读协程，每收到一条消息计入 waiter。
+// startReaders 启动客户端读协程，每收到一条消息计入 waiter
 func startReaders(clients []*websocket.Conn, w *waiter) {
 	for _, c := range clients {
 		go func(c *websocket.Conn) {
@@ -210,7 +211,7 @@ func startReaders(clients []*websocket.Conn, w *waiter) {
 	}
 }
 
-// report 统一输出吞吐与分配指标。
+// report 统一输出吞吐与分配指标
 func report(b *testing.B, total int64, elapsed time.Duration, ms0, ms1 runtime.MemStats) {
 	b.Helper()
 	if total <= 0 || elapsed <= 0 {
@@ -264,7 +265,7 @@ func runRecv(b *testing.B, conns, msgs int, msgType int, payload []byte,
 	report(b, total, elapsed, ms0, ms1)
 }
 
-// BenchmarkRecvRawText 原始文本格式：OnMessage 直接收到字节。
+// BenchmarkRecvRawText 原始文本格式：OnMessage 直接收到字节
 func BenchmarkRecvRawText(b *testing.B) {
 	runRecv(b, recvConns, recvMsgs, websocket.TextMessage, rawTextPayload,
 		func(w *waiter) (*wskit.Hub, string, func()) {
@@ -274,7 +275,7 @@ func BenchmarkRecvRawText(b *testing.B) {
 		})
 }
 
-// BenchmarkRecvRawJSON 原始 JSON 格式（不含 route），用于观察信封识别成本。
+// BenchmarkRecvRawJSON 原始 JSON 格式（不含 route），用于观察信封识别成本
 func BenchmarkRecvRawJSON(b *testing.B) {
 	runRecv(b, recvConns, recvMsgs, websocket.TextMessage, rawJSONPayload,
 		func(w *waiter) (*wskit.Hub, string, func()) {
@@ -284,7 +285,7 @@ func BenchmarkRecvRawJSON(b *testing.B) {
 		})
 }
 
-// BenchmarkRecvRouted 路由格式：{"route":"/bench","data":...} 走路由器。
+// BenchmarkRecvRouted 路由格式：{"route":"/bench","data":...} 走路由器
 func BenchmarkRecvRouted(b *testing.B) {
 	runRecv(b, recvConns, recvMsgs, websocket.TextMessage, routedPayload,
 		func(w *waiter) (*wskit.Hub, string, func()) {
@@ -294,7 +295,7 @@ func BenchmarkRecvRouted(b *testing.B) {
 		})
 }
 
-// BenchmarkRecvBinary 二进制格式：OnBinaryMessage 回调。
+// BenchmarkRecvBinary 二进制格式：OnBinaryMessage 回调
 func BenchmarkRecvBinary(b *testing.B) {
 	runRecv(b, recvConns, recvMsgs, websocket.BinaryMessage, binaryPayload,
 		func(w *waiter) (*wskit.Hub, string, func()) {
@@ -304,10 +305,10 @@ func BenchmarkRecvBinary(b *testing.B) {
 		})
 }
 
-// BenchmarkRecvRoutedSlow 慢 handler（200µs），固定 4 个 worker 观察并发收益。
+// BenchmarkRecvRoutedSlow 慢 handler（200µs），固定 4 个 worker 观察并发收益
 //
 // 库默认 HandlerConcurrency 已降为 2（面向万级连接的内存取舍），此处显式设置为 4，
-// 保持该用例与历史数据可比。
+// 保持该用例与历史数据可比
 func BenchmarkRecvRoutedSlow(b *testing.B) {
 	runRecv(b, 8, 200, websocket.TextMessage, routedPayload,
 		func(w *waiter) (*wskit.Hub, string, func()) {
@@ -422,29 +423,29 @@ func runSend(b *testing.B, kind sendKind, conns int) {
 	report(b, total, elapsed, ms0, ms1)
 }
 
-// BenchmarkSendConn 服务端向单个连接发送。
+// BenchmarkSendConn 服务端向单个连接发送
 func BenchmarkSendConn(b *testing.B) { runSend(b, sendConnKind, sendConns) }
 
-// BenchmarkSendAll 服务端向本机全部连接广播。
+// BenchmarkSendAll 服务端向本机全部连接广播
 func BenchmarkSendAll(b *testing.B) { runSend(b, sendAllKind, sendConns) }
 
-// BenchmarkSendUserMultiTab 向同一用户的多 tab 连接群发送。
+// BenchmarkSendUserMultiTab 向同一用户的多 tab 连接群发送
 func BenchmarkSendUserMultiTab(b *testing.B) { runSend(b, sendUserKind, sendConns) }
 
-// BenchmarkSendMultiConn 向一组连接批量发送。
+// BenchmarkSendMultiConn 向一组连接批量发送
 func BenchmarkSendMultiConn(b *testing.B) { runSend(b, sendMultiKind, sendConns) }
 
 // ---------------------------------------------------------------- 发送失败路径基准
 //
 // 下面两个基准专门覆盖批量发送的失败路径：向一批不在线的目标发送，全部返回
 // ErrConnNotFound。改造前每个失败目标都会 append 一条 error 再 errors.Join，
-// 内存随目标数线性增长；改造后用 errSummary 计数，内存恒定为 O(1)。
-// 与上方 BenchmarkSendMultiConn（成功路径）配合，可同时观察正常与异常两种形态。
+// 内存随目标数线性增长；改造后用 errSummary 计数，内存恒定为 O(1)
+// 与上方 BenchmarkSendMultiConn（成功路径）配合，可同时观察正常与异常两种形态
 
-// runSendOffline 向 n 个离线目标执行 SendMultiConn。
+// runSendOffline 向 n 个离线目标执行 SendMultiConn
 func runSendOffline(b *testing.B, n int) {
 	hub := wskit.New()
-	defer func() { _ = hub.Close(nil) }()
+	defer func() { _ = hub.Close(context.Background()) }()
 
 	ids := make([]string, n)
 	for i := range ids {
@@ -461,15 +462,15 @@ func runSendOffline(b *testing.B, n int) {
 	}
 }
 
-// BenchmarkSendMultiConnOffline1k 向 1000 个离线目标批量发送（失败路径）。
+// BenchmarkSendMultiConnOffline1k 向 1000 个离线目标批量发送（失败路径）
 func BenchmarkSendMultiConnOffline1k(b *testing.B) { runSendOffline(b, 1000) }
 
-// BenchmarkSendMultiConnOffline10k 向 10000 个离线目标批量发送（失败路径）。
+// BenchmarkSendMultiConnOffline10k 向 10000 个离线目标批量发送（失败路径）
 func BenchmarkSendMultiConnOffline10k(b *testing.B) { runSendOffline(b, 10000) }
 
 // ---------------------------------------------------------------- 建连与连接级 API
 
-// BenchmarkUpgrade 连接建立吞吐（含握手、注册、启动读写协程）。
+// BenchmarkUpgrade 连接建立吞吐（含握手、注册、启动读写协程）
 func BenchmarkUpgrade(b *testing.B) {
 	b.ReportAllocs()
 	hub, url, stop := startHub(b, wskit.Config{}, wskit.Hooks{})
@@ -501,7 +502,7 @@ func BenchmarkUpgrade(b *testing.B) {
 	b.ReportMetric(float64(elapsed.Nanoseconds())/float64(total), "ns/conn")
 }
 
-// BenchmarkConnKV 连接级自定义数据读写。
+// BenchmarkConnKV 连接级自定义数据读写
 func BenchmarkConnKV(b *testing.B) {
 	b.ReportAllocs()
 	var set serverConns

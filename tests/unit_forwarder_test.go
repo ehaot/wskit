@@ -14,9 +14,9 @@ import (
 )
 
 // 本文件用内存替身（fakeRegistry / fakeForwarder）对 Hub 的跨节点发送、
-// 顶替 kick、转发消息处理、批量分片与节点 ID 重订阅做单元测试，不依赖 Redis。
+// 顶替 kick、转发消息处理、批量分片与节点 ID 重订阅做单元测试，不依赖 Redis
 
-// fwdPayload 与库内 forwardedPayload 的 JSON 结构保持一致。
+// fwdPayload 与库内 forwardedPayload 的 JSON 结构保持一致
 type fwdPayload struct {
 	Kind    int      `json:"kind"`
 	ConnID  string   `json:"connId,omitempty"`
@@ -255,7 +255,7 @@ func (f *fakeForwarder) reset() {
 
 // ---------------------------------------------------------------- 用例
 
-// TestUnitForwardRemoteSend 覆盖 SendConn / SendUser / SendUserClient 的跨节点分支。
+// TestUnitForwardRemoteSend 覆盖 SendConn / SendUser / SendUserClient 的跨节点分支
 func TestUnitForwardRemoteSend(t *testing.T) {
 	freg := newFakeRegistry()
 	freg.byConn["remote-1"] = wskit.ConnMeta{ConnID: "remote-1", UserID: "u1", ClientType: "web", NodeID: "other"}
@@ -271,7 +271,7 @@ func TestUnitForwardRemoteSend(t *testing.T) {
 	hub.SetNodeID("self")
 	hub.SetRegistry(freg)
 	hub.SetForwarder(ff)
-	defer func() { _ = hub.Close(nil) }()
+	defer func() { _ = hub.Close(context.Background()) }()
 
 	if err := hub.SendConn("remote-1", wskit.Text("hi")); err != nil {
 		t.Fatalf("SendConn: %v", err)
@@ -323,7 +323,7 @@ func TestUnitForwardRemoteSend(t *testing.T) {
 	}
 }
 
-// TestUnitForwardKickOnUpgrade 覆盖连接建立时顶替远端旧连接并发送 kick。
+// TestUnitForwardKickOnUpgrade 覆盖连接建立时顶替远端旧连接并发送 kick
 func TestUnitForwardKickOnUpgrade(t *testing.T) {
 	t.Run("remote-evicted", func(t *testing.T) {
 		freg := newFakeRegistry()
@@ -399,7 +399,7 @@ func newFwdFixture(t *testing.T) *fwdFixture {
 	}
 }
 
-// TestUnitHandleForwarded 覆盖接收端处理转发消息与 kick 的行为。
+// TestUnitHandleForwarded 覆盖接收端处理转发消息与 kick 的行为
 func TestUnitHandleForwarded(t *testing.T) {
 	t.Run("kick", func(t *testing.T) {
 		f := newFwdFixture(t)
@@ -475,7 +475,7 @@ func TestUnitHandleForwarded(t *testing.T) {
 	})
 }
 
-// TestUnitForwardBatchSize 校验跨节点批量转发按 512 条分片，并传递 publish 错误。
+// TestUnitForwardBatchSize 校验跨节点批量转发按 512 条分片，并传递 publish 错误
 func TestUnitForwardBatchSize(t *testing.T) {
 	const total = 600
 	freg := newFakeRegistry()
@@ -491,7 +491,7 @@ func TestUnitForwardBatchSize(t *testing.T) {
 	hub.SetNodeID("self")
 	hub.SetRegistry(freg)
 	hub.SetForwarder(ff)
-	defer func() { _ = hub.Close(nil) }()
+	defer func() { _ = hub.Close(context.Background()) }()
 
 	if err := hub.SendMultiConn(ids, wskit.Text("m")); err != nil {
 		t.Fatalf("SendMultiConn: %v", err)
@@ -518,7 +518,7 @@ func TestUnitForwardBatchSize(t *testing.T) {
 	}
 }
 
-// TestUnitSetNodeIDResubscribe 校验节点 ID 切换时的订阅迁移与失败回退。
+// TestUnitSetNodeIDResubscribe 校验节点 ID 切换时的订阅迁移与失败回退
 func TestUnitSetNodeIDResubscribe(t *testing.T) {
 	ff := &fakeForwarder{}
 	hub := wskit.NewWithConfig(wskit.Config{ReadDeadline: time.Second})
@@ -550,7 +550,7 @@ func TestUnitSetNodeIDResubscribe(t *testing.T) {
 	if got := ff.snapshotUnsubscribes(); len(got) != 1 || got[0] != "n1" {
 		t.Fatalf("退订记录 = %v", got)
 	}
-	_ = hub.Close(nil)
+	_ = hub.Close(context.Background())
 
 	// SetForwarder 首次订阅失败：forwarderSubscribed 保持 false，SetNodeID 直接生效
 	ff2 := &fakeForwarder{subscribeErr: errors.New("boom")}
@@ -563,5 +563,5 @@ func TestUnitSetNodeIDResubscribe(t *testing.T) {
 	if got := ff2.snapshotSubscribes(); len(got) != 1 {
 		t.Fatalf("不应重复订阅，记录 = %v", got)
 	}
-	_ = hub2.Close(nil)
+	_ = hub2.Close(context.Background())
 }

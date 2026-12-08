@@ -1,8 +1,8 @@
-// 独立压测工具：服务端与客户端分进程部署，用于跨机器 / 多容器验证容量。
+// 独立压测工具：服务端与客户端分进程部署，用于跨机器 / 多容器验证容量
 //
 // 与 tests/bench 的区别：bench 的客户端与服务端同进程，受客户端 syscall 与
 // Windows 16384 临时端口限制；本工具可把客户端放进多个容器，各自持有独立 IP，
-// 从而突破单机端口上限，测出服务端真实吞吐与连接容量。
+// 从而突破单机端口上限，测出服务端真实吞吐与连接容量
 //
 // 用法：
 //
@@ -14,12 +14,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
 	"os"
 	"os/signal"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,6 +33,33 @@ import (
 )
 
 var received atomic.Int64
+
+// 客户端收到的关闭码统计，用于验证大规模场景下关闭帧是否送达
+var (
+	closeMu    sync.Mutex
+	closeStats = map[int]int{}
+)
+
+func recordClose(err error) {
+	code := -1 // 非 CloseError（常见于客户端主动关闭后的本地错误）
+	var ce *websocket.CloseError
+	if errors.As(err, &ce) {
+		code = ce.Code
+	}
+	closeMu.Lock()
+	closeStats[code]++
+	closeMu.Unlock()
+}
+
+func snapshotCloseStats() map[int]int {
+	closeMu.Lock()
+	defer closeMu.Unlock()
+	out := make(map[int]int, len(closeStats))
+	for k, v := range closeStats {
+		out[k] = v
+	}
+	return out
+}
 
 func main() {
 	mode := flag.String("mode", "server", "server 或 client")
@@ -88,6 +117,29 @@ func runServer(addr string, slow time.Duration, conc, queue int) {
 			"heapMB":     float64(m.HeapAlloc) / (1 << 20),
 			"stackMB":    float64(m.StackInuse) / (1 << 20),
 		})
+	})
+	// 向本机全部连接广播一条消息，验证大规模下的发送路径
+	mux.HandleFunc("/broadcast", func(w http.ResponseWriter, r *http.Request) {
+		size, _ := strconv.Atoi(r.URL.Query().Get("size"))
+		if size <= 0 {
+			size = 64
+		}
+		err := hub.SendAll(wskit.Text(strings.Repeat("x", size)))
+		_ = json.NewEncoder(w).Encode(map[string]any{"conns": hub.Count(), "err": fmt.Sprint(err)})
+	})
+	// 分批主动移除本机全部连接，验证大规模下的优雅关闭与关闭帧送达
+	mux.HandleFunc("/removeall", func(w http.ResponseWriter, r *http.Request) {
+		conns := hub.Conns()
+		go func() {
+			for i := 0; i < len(conns); i += 200 {
+				end := min(i+200, len(conns))
+				for _, c := range conns[i:end] {
+					_ = hub.Remove(c.ConnID())
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}()
+		_ = json.NewEncoder(w).Encode(map[string]any{"accepted": len(conns)})
 	})
 
 	srv := &http.Server{Addr: addr, Handler: mux}
@@ -163,6 +215,7 @@ func runClient(url string, conns, msgs int, duration, hold time.Duration, payloa
 			defer readers.Done()
 			for {
 				if _, _, err := c.ReadMessage(); err != nil {
+					recordClose(err)
 					return
 				}
 			}
@@ -174,6 +227,12 @@ func runClient(url string, conns, msgs int, duration, hold time.Duration, payloa
 		time.Sleep(hold)
 		closeConns(connsArr)
 		readers.Wait()
+		b, _ := json.Marshal(map[string]any{
+			"event":      "hold-done",
+			"conns":      conns,
+			"closeCodes": snapshotCloseStats(),
+		})
+		fmt.Println(string(b))
 		return
 	}
 
@@ -190,16 +249,24 @@ func runClient(url string, conns, msgs int, duration, hold time.Duration, payloa
 			defer wg.Done()
 			n := 0
 
-			// 限速模式：每 1ms 发一小批，批次远小于默认 handler 队列深度，
-			// 避免限速本身变成突发而触发服务端慢消费者保护
+			// 限速模式：tick 间隔按 rate 反推（下限 1ms），再用浮点累计额度发放，
+			// 保证任意 rate（含 <1000/s）都准确；单批仍远小于默认 handler 队列深度
 			if rate > 0 && duration > 0 {
-				perTick := max(rate/1000, 1)
-				ticker := time.NewTicker(time.Millisecond)
+				tick := time.Second / time.Duration(rate)
+				if tick < time.Millisecond {
+					tick = time.Millisecond
+				}
+				perTick := float64(rate) * tick.Seconds()
+				acc := 0.0
+				ticker := time.NewTicker(tick)
 				defer ticker.Stop()
 				for {
 					select {
 					case <-ticker.C:
-						for k := 0; k < perTick; k++ {
+						acc += perTick
+						batch := int(acc)
+						acc -= float64(batch)
+						for k := 0; k < batch; k++ {
 							if err := c.WriteMessage(websocket.TextMessage, payload); err != nil {
 								errMu.Lock()
 								errConns++
@@ -248,12 +315,13 @@ func runClient(url string, conns, msgs int, duration, hold time.Duration, payloa
 	readers.Wait()
 
 	out := map[string]any{
-		"event":    "done",
-		"conns":    conns,
-		"sent":     sent.Load(),
-		"elapsed":  elapsed.Seconds(),
-		"qps":      float64(sent.Load()) / elapsed.Seconds(),
-		"errConns": errConns,
+		"event":      "done",
+		"conns":      conns,
+		"sent":       sent.Load(),
+		"elapsed":    elapsed.Seconds(),
+		"qps":        float64(sent.Load()) / elapsed.Seconds(),
+		"errConns":   errConns,
+		"closeCodes": snapshotCloseStats(),
 	}
 	if firstErr != nil {
 		out["firstErr"] = firstErr.Error()

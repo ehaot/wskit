@@ -8,10 +8,10 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// TestRouteDataNotReusedAcrossFrames 锁定信封零拷贝的前提：帧缓冲在消息之间不会被复用。
+// TestRouteDataNotReusedAcrossFrames 锁定信封零拷贝的前提：帧缓冲在消息之间不会被复用
 //
 // 路由消息的 ctx.Data() 直接引用帧缓冲（见 envelope.go 的 rawMessage）。若后续有人给 readPump
-// 引入读缓冲池，handler 保留的旧 data 会被下一条消息覆盖，本测试会立即失败。
+// 引入读缓冲池，handler 保留的旧 data 会被下一条消息覆盖，本测试会立即失败
 func TestRouteDataNotReusedAcrossFrames(t *testing.T) {
 	hub, url, stop := startHub(t, wskit.Config{}, wskit.Hooks{})
 	defer stop()

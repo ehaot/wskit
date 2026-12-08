@@ -17,11 +17,11 @@ import (
 )
 
 // 本文件补充现有功能测试未覆盖的路径：控制帧心跳、读超时、关闭上下文超时、
-// 队列字节上限、钩子 panic、OnError、日志器、发送边界与连接快照。
+// 队列字节上限、钩子 panic、OnError、日志器、发送边界与连接快照
 
 // ---------------------------------------------------------------- 心跳与超时
 
-// TestFeatureControlPingPong 校验客户端控制帧 PING 会被服务端回 PONG。
+// TestFeatureControlPingPong 校验客户端控制帧 PING 会被服务端回 PONG
 func TestFeatureControlPingPong(t *testing.T) {
 	_, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{})
 	ws := dialWS(t, url)
@@ -56,7 +56,7 @@ func TestFeatureControlPingPong(t *testing.T) {
 	}
 }
 
-// TestFeatureServerPingKeepsAlive 校验服务端 PING 与客户端自动 PONG 能续期读超时。
+// TestFeatureServerPingKeepsAlive 校验服务端 PING 与客户端自动 PONG 能续期读超时
 func TestFeatureServerPingKeepsAlive(t *testing.T) {
 	hub, url, stop := startHub(t, wskit.Config{
 		ReadDeadline: 1500 * time.Millisecond,
@@ -80,7 +80,7 @@ func TestFeatureServerPingKeepsAlive(t *testing.T) {
 	}
 }
 
-// TestFeatureReadTimeout 校验客户端不回 PONG 时，读超时会关闭连接。
+// TestFeatureReadTimeout 校验客户端不回 PONG 时，读超时会关闭连接
 func TestFeatureReadTimeout(t *testing.T) {
 	_, url, stop := startHub(t, wskit.Config{ReadDeadline: 300 * time.Millisecond}, wskit.Hooks{})
 	ws := dialWS(t, url)
@@ -92,7 +92,7 @@ func TestFeatureReadTimeout(t *testing.T) {
 	expectCloseCode(t, ws, websocket.CloseAbnormalClosure)
 }
 
-// TestFeatureCloseContextTimeout 校验 Hub.Close 在 handler 阻塞时按 ctx 超时返回。
+// TestFeatureCloseContextTimeout 校验 Hub.Close 在 handler 阻塞时按 ctx 超时返回
 func TestFeatureCloseContextTimeout(t *testing.T) {
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
@@ -137,7 +137,7 @@ func TestFeatureCloseContextTimeout(t *testing.T) {
 
 // ---------------------------------------------------------------- 队列保护
 
-// TestFeatureQueueBytesLimit 校验按字节上限判定慢消费者。
+// TestFeatureQueueBytesLimit 校验按字节上限判定慢消费者
 func TestFeatureQueueBytesLimit(t *testing.T) {
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
@@ -178,10 +178,11 @@ func TestFeatureQueueBytesLimit(t *testing.T) {
 	if err := ws.WriteMessage(websocket.TextMessage, []byte(strings.Repeat("x", 4096))); err != nil {
 		t.Fatalf("write big: %v", err)
 	}
-	expectCloseCodeOneOf(t, ws, wskit.CloseCodeSlowConsumer, websocket.CloseAbnormalClosure)
+	// 慢消费者走强制关闭：关闭帧立即写出，客户端应稳定收到 4003
+	expectCloseCode(t, ws, wskit.CloseCodeSlowConsumer)
 }
 
-// TestFeatureQueueBytesDisabled 校验 HandlerQueueBytes=-1 时只按条数限制。
+// TestFeatureQueueBytesDisabled 校验 HandlerQueueBytes=-1 时只按条数限制
 func TestFeatureQueueBytesDisabled(t *testing.T) {
 	var handled atomic.Int64
 	started := make(chan struct{}, 1)
@@ -241,7 +242,7 @@ func TestFeatureQueueBytesDisabled(t *testing.T) {
 
 // ---------------------------------------------------------------- 钩子与错误
 
-// TestFeatureHookPanicRecovered 校验 OnConnect / OnClose 中的 panic 会被兜住并上报 OnError。
+// TestFeatureHookPanicRecovered 校验 OnConnect / OnClose 中的 panic 会被兜住并上报 OnError
 func TestFeatureHookPanicRecovered(t *testing.T) {
 	t.Run("OnConnect", func(t *testing.T) {
 		errCh := make(chan error, 1)
@@ -314,7 +315,7 @@ func TestFeatureHookPanicRecovered(t *testing.T) {
 	})
 }
 
-// TestFeatureOnErrorUnexpectedClose 校验异常断开（非正常关闭帧）会触发 OnError。
+// TestFeatureOnErrorUnexpectedClose 校验异常断开（非正常关闭帧）会触发 OnError
 func TestFeatureOnErrorUnexpectedClose(t *testing.T) {
 	errCh := make(chan error, 1)
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
@@ -342,7 +343,7 @@ func TestFeatureOnErrorUnexpectedClose(t *testing.T) {
 	}
 }
 
-// recordingLogger 用于验证 SetLogger 生效。
+// recordingLogger 用于验证 SetLogger 生效
 type recordingLogger struct {
 	mu      sync.Mutex
 	entries []string
@@ -371,7 +372,7 @@ func (l *recordingLogger) countContains(sub string) int {
 	return n
 }
 
-// TestFeatureSetLogger 校验自定义日志器生效，且 nil / 类型化 nil 不会覆盖已有日志器。
+// TestFeatureSetLogger 校验自定义日志器生效，且 nil / 类型化 nil 不会覆盖已有日志器
 func TestFeatureSetLogger(t *testing.T) {
 	lg := &recordingLogger{}
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{})
@@ -402,7 +403,7 @@ func TestFeatureSetLogger(t *testing.T) {
 
 // ---------------------------------------------------------------- 发送边界与快照
 
-// TestFeatureSendEdgeCases 覆盖发送 API 的边界参数与错误聚合。
+// TestFeatureSendEdgeCases 覆盖发送 API 的边界参数与错误聚合
 func TestFeatureSendEdgeCases(t *testing.T) {
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
 		OnConnAuthn: testAuth,
@@ -483,7 +484,7 @@ func TestFeatureSendEdgeCases(t *testing.T) {
 	expectNoMessage(t, u1app, 150*time.Millisecond)
 }
 
-// TestFeatureConnsSnapshot 校验 Conns 返回本机全部连接快照且与按 ID 查询一致。
+// TestFeatureConnsSnapshot 校验 Conns 返回本机全部连接快照且与按 ID 查询一致
 func TestFeatureConnsSnapshot(t *testing.T) {
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
 		OnConnAuthn: testAuth,
@@ -512,10 +513,10 @@ func TestFeatureConnsSnapshot(t *testing.T) {
 	}
 }
 
-// TestFeatureNodeIDLocal 校验单机模式下节点 ID 的默认值与设置语义。
+// TestFeatureNodeIDLocal 校验单机模式下节点 ID 的默认值与设置语义
 func TestFeatureNodeIDLocal(t *testing.T) {
 	h := wskit.New()
-	defer func() { _ = h.Close(nil) }()
+	defer func() { _ = h.Close(context.Background()) }()
 
 	id := h.NodeID()
 	if id == "" {
@@ -531,16 +532,16 @@ func TestFeatureNodeIDLocal(t *testing.T) {
 	}
 
 	h2 := wskit.New()
-	defer func() { _ = h2.Close(nil) }()
+	defer func() { _ = h2.Close(context.Background()) }()
 	if h2.NodeID() == h.NodeID() {
 		t.Fatal("不同 Hub 的随机节点 ID 不应相同")
 	}
 }
 
-// TestFeatureUpgradeAfterClose 校验 Hub 关闭后直接调用 Upgrade 返回 ErrClosed。
+// TestFeatureUpgradeAfterClose 校验 Hub 关闭后直接调用 Upgrade 返回 ErrClosed
 func TestFeatureUpgradeAfterClose(t *testing.T) {
 	hub := wskit.New()
-	if err := hub.Close(nil); err != nil {
+	if err := hub.Close(context.Background()); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 

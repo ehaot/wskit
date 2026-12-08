@@ -25,9 +25,9 @@ import (
 //
 //	WSKIT_BENCH_REDIS_ADDR=127.0.0.1:6379 go test -run '^$' -bench 'Redis' ./bench -benchtime=1x
 //
-// 未设置该环境变量时全部用例自动 Skip，不影响默认基准。
+// 未设置该环境变量时全部用例自动 Skip，不影响默认基准
 
-// newBenchRedis 连接 Redis 并准备独立 key 前缀；结束时清理本次产生的所有 key。
+// newBenchRedis 连接 Redis 并准备独立 key 前缀；结束时清理本次产生的所有 key
 func newBenchRedis(tb testing.TB, name string) (redis.UniversalClient, string) {
 	tb.Helper()
 	cli := redis.NewClient(&redis.Options{
@@ -50,7 +50,7 @@ func newBenchRedis(tb testing.TB, name string) (redis.UniversalClient, string) {
 	return cli, prefix
 }
 
-// cleanupRedisPrefix 按前缀清理本次基准写入的 key。
+// cleanupRedisPrefix 按前缀清理本次基准写入的 key
 func cleanupRedisPrefix(cli redis.UniversalClient, prefix string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -70,7 +70,7 @@ func cleanupRedisPrefix(cli redis.UniversalClient, prefix string) {
 
 // ---------------------------------------------------------------- 集群基准
 
-// startClusterHub 启动集群模式下的一个节点。
+// startClusterHub 启动集群模式下的一个节点
 func startClusterHub(tb testing.TB, nodeID string, reg wskit.IConnRegistry, fwd wskit.IForwarder, hooks wskit.Hooks) (*wskit.Hub, string, func()) {
 	tb.Helper()
 	hub := wskit.NewWithConfig(wskit.Config{HandlerQueueSize: bigQueue})
@@ -83,7 +83,7 @@ func startClusterHub(tb testing.TB, nodeID string, reg wskit.IConnRegistry, fwd 
 	}))
 	return hub, wsURL(srv.URL), func() {
 		srv.Close()
-		_ = hub.Close(nil)
+		_ = hub.Close(context.Background())
 	}
 }
 
@@ -193,18 +193,18 @@ func runRedisClusterSend(b *testing.B, kind redisSendKind) {
 	report(b, total, elapsed, ms0, ms1)
 }
 
-// BenchmarkRedisClusterSendConn 跨节点单发（含注册表 LookupByConnID + PUBLISH）。
+// BenchmarkRedisClusterSendConn 跨节点单发（含注册表 LookupByConnID + PUBLISH）
 func BenchmarkRedisClusterSendConn(b *testing.B) { runRedisClusterSend(b, redisSendConn) }
 
-// BenchmarkRedisClusterSendUser 按用户发送（本机直发 + 远端节点转发）。
+// BenchmarkRedisClusterSendUser 按用户发送（本机直发 + 远端节点转发）
 func BenchmarkRedisClusterSendUser(b *testing.B) { runRedisClusterSend(b, redisSendUser) }
 
-// BenchmarkRedisClusterSendAll 全局广播（本机广播 + 全局频道）。
+// BenchmarkRedisClusterSendAll 全局广播（本机广播 + 全局频道）
 func BenchmarkRedisClusterSendAll(b *testing.B) { runRedisClusterSend(b, redisSendAll) }
 
-// dialClusterTabs 建立同一用户、同一客户端类型、不同 tab 的连接。
+// dialClusterTabs 建立同一用户、同一客户端类型、不同 tab 的连接
 //
-// 若不分 tab，同用户同端会落到同一槽位并互相顶替，基准测到的将是连接抖动而非发送能力。
+// 若不分 tab，同用户同端会落到同一槽位并互相顶替，基准测到的将是连接抖动而非发送能力
 func dialClusterTabs(tb testing.TB, url, nodeTag string, n int) []*websocket.Conn {
 	tb.Helper()
 	d := newDialer()
@@ -221,7 +221,7 @@ func dialClusterTabs(tb testing.TB, url, nodeTag string, n int) []*websocket.Con
 
 // ---------------------------------------------------------------- 注册表微基准
 
-// BenchmarkRedisRegistryRegisterUnregister 测量一次注册 + 注销的完整开销。
+// BenchmarkRedisRegistryRegisterUnregister 测量一次注册 + 注销的完整开销
 func BenchmarkRedisRegistryRegisterUnregister(b *testing.B) {
 	cli, prefix := newBenchRedis(b, b.Name())
 	reg := redisx.NewRegistry(cli, redisx.WithKeyPrefix(prefix))
@@ -241,7 +241,7 @@ func BenchmarkRedisRegistryRegisterUnregister(b *testing.B) {
 	}
 }
 
-// BenchmarkRedisRegistryLookupByConnID 测量跨节点单发前的连接定位开销。
+// BenchmarkRedisRegistryLookupByConnID 测量跨节点单发前的连接定位开销
 func BenchmarkRedisRegistryLookupByConnID(b *testing.B) {
 	cli, prefix := newBenchRedis(b, b.Name())
 	reg := redisx.NewRegistry(cli, redisx.WithKeyPrefix(prefix))
@@ -261,7 +261,7 @@ func BenchmarkRedisRegistryLookupByConnID(b *testing.B) {
 	}
 }
 
-// BenchmarkRedisRegistryLookupByUser 测量按用户发送前的连接定位开销（8 个端点）。
+// BenchmarkRedisRegistryLookupByUser 测量按用户发送前的连接定位开销（8 个端点）
 func BenchmarkRedisRegistryLookupByUser(b *testing.B) {
 	cli, prefix := newBenchRedis(b, b.Name())
 	reg := redisx.NewRegistry(cli, redisx.WithKeyPrefix(prefix))
@@ -298,7 +298,7 @@ func BenchmarkRedisRegistryLookupByUser(b *testing.B) {
 	}
 }
 
-// BenchmarkRedisRegistryRenew 测量每次心跳续期的开销。
+// BenchmarkRedisRegistryRenew 测量每次心跳续期的开销
 func BenchmarkRedisRegistryRenew(b *testing.B) {
 	cli, prefix := newBenchRedis(b, b.Name())
 	reg := redisx.NewRegistry(cli, redisx.WithKeyPrefix(prefix))
@@ -322,13 +322,13 @@ func BenchmarkRedisRegistryRenew(b *testing.B) {
 //
 // Register 的顶替路径原本是 LookupByConnID + Del 两次顺序往返，
 // 现在合并为 take_conn.lua 一个脚本。下面在真实 Redis 上对比两种“取走旧连接元数据”的写法，
-// 并给出完整 Register 顶替路径的端到端开销。
+// 并给出完整 Register 顶替路径的端到端开销
 //
 // 运行方式（本机 Docker Redis）：
 //
 //	go test -run '^$' -bench 'RedisRegistry(Take|RegisterEvict)' ./bench -benchtime=1000x -count=10 -benchmem
 
-// benchWriteOldConn 写入一条“被顶替”的连接元数据，作为不计时的准备步骤。
+// benchWriteOldConn 写入一条“被顶替”的连接元数据，作为不计时的准备步骤
 func benchWriteOldConn(ctx context.Context, cli redis.UniversalClient, key string, m wskit.ConnMeta) error {
 	return cli.HSet(ctx, key,
 		"connId", m.ConnID,
@@ -340,7 +340,7 @@ func benchWriteOldConn(ctx context.Context, cli redis.UniversalClient, key strin
 	).Err()
 }
 
-// loadTakeConnScript 读取库内真实脚本，保证基准跑的就是线上同一份 Lua。
+// loadTakeConnScript 读取库内真实脚本，保证基准跑的就是线上同一份 Lua
 func loadTakeConnScript(b *testing.B) *redis.Script {
 	b.Helper()
 	src, err := os.ReadFile(filepath.Join("..", "..", "redisx", "scripts", "take_conn.lua"))
@@ -350,7 +350,7 @@ func loadTakeConnScript(b *testing.B) *redis.Script {
 	return redis.NewScript(string(src))
 }
 
-// BenchmarkRedisRegistryTakeLegacy 测量改造前实现：HGETALL + DEL，两次顺序 RTT。
+// BenchmarkRedisRegistryTakeLegacy 测量改造前实现：HGETALL + DEL，两次顺序 RTT
 func BenchmarkRedisRegistryTakeLegacy(b *testing.B) {
 	cli, prefix := newBenchRedis(b, b.Name())
 	reg := redisx.NewRegistry(cli, redisx.WithKeyPrefix(prefix))
@@ -377,7 +377,7 @@ func BenchmarkRedisRegistryTakeLegacy(b *testing.B) {
 	}
 }
 
-// BenchmarkRedisRegistryTakeLua 测量改造后实现：take_conn.lua 一次 RTT，含 Go 侧字段解析。
+// BenchmarkRedisRegistryTakeLua 测量改造后实现：take_conn.lua 一次 RTT，含 Go 侧字段解析
 func BenchmarkRedisRegistryTakeLua(b *testing.B) {
 	cli, prefix := newBenchRedis(b, b.Name())
 	script := loadTakeConnScript(b)
@@ -424,9 +424,9 @@ func BenchmarkRedisRegistryTakeLua(b *testing.B) {
 	}
 }
 
-// BenchmarkRedisRegistryRegisterEvict 测量完整顶替路径（当前实现）的端到端开销。
+// BenchmarkRedisRegistryRegisterEvict 测量完整顶替路径（当前实现）的端到端开销
 //
-// 每轮使用独立用户，避免上一轮的连接干扰下一轮；准备旧连接的部分不计时。
+// 每轮使用独立用户，避免上一轮的连接干扰下一轮；准备旧连接的部分不计时
 func BenchmarkRedisRegistryRegisterEvict(b *testing.B) {
 	cli, prefix := newBenchRedis(b, b.Name())
 	reg := redisx.NewRegistry(cli, redisx.WithKeyPrefix(prefix))
