@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"runtime/debug"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -66,7 +67,6 @@ func NewWithConfig(cfg Config) *Hub {
 	}
 
 	h.registry = &localRegistry{hub: h}
-
 	return h
 }
 
@@ -112,7 +112,7 @@ func (h *Hub) Upgrade(w http.ResponseWriter, r *http.Request) error {
 		h.logger().Info("wskit: evict local duplicate connection",
 			"userID", userID, "clientType", clientType, "tabID", c.tabID, "oldConnID", evicted.connID, "newConnID", c.connID)
 
-		_ = evicted.CloseWithCode(CloseCodeReplaced, "replaced by a newer connection")
+		evicted.beginClose(closeFlush, CloseCodeReplaced, "replaced by a newer connection")
 	}
 
 	// 注册到集群连接注册表，获取被顶替的旧连接
@@ -140,11 +140,9 @@ func (h *Hub) Upgrade(w http.ResponseWriter, r *http.Request) error {
 	for i := 0; i < h.cfg.HandlerConcurrency; i++ {
 		go c.runWorker()
 	}
-
 	go c.readPump()
 
 	started = true
-
 	return nil
 }
 
@@ -171,19 +169,14 @@ func (h *Hub) Remove(connID string) error {
 	if c == nil {
 		return ErrConnNotFound
 	}
-	return c.CloseWithCode(CloseCodeRemoved, "removed by server")
+	c.CloseWithCode(CloseCodeRemoved, "removed by server")
+	return nil
 }
 
 // Close 关闭 Hub 并等待所有连接退出
 //
 // ctx 控制最长等待时间：ctx 结束时返回 ctx.Err()，但连接的清理与转发器关闭仍会在后台继续完成，不会被中断
-//
-// 传 nil 等价于 [context.Background]，即一直等到所有连接退出
 func (h *Hub) Close(ctx context.Context) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
@@ -194,7 +187,7 @@ func (h *Hub) Close(ctx context.Context) error {
 
 	// 关闭全部连接
 	h.pool.rangeAll(func(c *Conn) bool {
-		_ = c.CloseWithCode(websocket.CloseGoingAway, "server shutting down")
+		c.CloseWithCode(websocket.CloseGoingAway, "server shutting down")
 		return true
 	})
 
@@ -224,7 +217,7 @@ func (h *Hub) ConnByID(connID string) *Conn { return h.pool.get(connID) }
 
 // Conns 返回本机连接池中所有连接的快照
 //
-// 只包含本节点连接；返回后连接可能已经被关闭，可用 [Conn.IsClosed] 判断
+// 只包含本节点连接；返回后连接可能已经被关闭，可用 [Conn.IsSendClosed] 判断
 func (h *Hub) Conns() []*Conn {
 	conns := make([]*Conn, 0, int(h.pool.size()))
 	for _, sh := range h.pool.shards {
@@ -487,24 +480,114 @@ func (h *Hub) sendLocalConns(conns []*Conn, m Message) error {
 
 // 移出连接池、关闭底层连接、关闭通知
 func (h *Hub) remove(c *Conn) {
-	c.closed.Store(true)
+	info := c.closeState.Load()
+	if info == nil {
+		natural := &closeInfo{mode: closeNatural}
+		if c.closeState.CompareAndSwap(nil, natural) {
+			info = natural
+		} else {
+			info = c.closeState.Load()
+		}
+	}
 	h.pool.remove(c)
-
 	// 从集群注册表注销
 	if err := h.registry.Unregister(context.Background(), c.connID); err != nil {
 		h.logger().Warn("wskit: registry unregister failed", "err", err, "connID", c.connID)
 	}
 
-	close(c.done)
-	_ = c.ws.Close()
+	switch info.mode {
+	case closeGraceful:
+		h.closeGraceful(c, info)
+	case closeFlush:
+		// 立即拒绝发送并关闭任务队列
+		c.sendClosed.Store(true)
+		close(c.jobs)
 
-	// 关闭任务队列并等待全部 worker 处理完残留任务后退出
+		select {
+		case c.out <- Message{Type: websocket.CloseMessage, Data: info.payload}:
+		case <-c.writeDone: // 防止写协程已退出时仍向 out 发送消息造成永久阻塞
+		}
+
+		// 等关闭帧真正写出后再释放 socket，避免把关闭帧截断
+		<-c.writeDone
+		_ = c.ws.Close()
+
+		go func() {
+			c.workers.Wait()
+			h.invoke(c, "OnClose", h.hooks.OnClose)
+			h.wg.Done()
+		}()
+	default: // closeForced / closeNatural：绕过 out 直接写关闭帧，丢弃队列中剩余消息
+		c.sendClosed.Store(true)
+		close(c.jobs)
+
+		if info.payload != nil {
+			_ = c.ws.WriteControl(websocket.CloseMessage, info.payload, time.Now().Add(h.cfg.WriteDeadline))
+		}
+		close(c.writeStop)
+
+		// 先关 socket 打断可能卡住的 WriteMessage，再等写协程退出
+		_ = c.ws.Close()
+		<-c.writeDone
+
+		go func() {
+			c.workers.Wait()
+			h.invoke(c, "OnClose", h.hooks.OnClose)
+			h.wg.Done()
+		}()
+	}
+}
+
+// 优雅关闭：先排空 jobs，再排空 out 并写出关闭帧
+func (h *Hub) closeGraceful(c *Conn, info *closeInfo) {
 	close(c.jobs)
-	c.workers.Wait()
 
-	h.invoke(c, "OnClose", h.hooks.OnClose)
+	workersDone := make(chan struct{})
+	go func() { // 新开协程等待 worker 退出，让监听 worker 执行超时能同时运行
+		c.workers.Wait()
+		close(workersDone)
+	}()
 
-	h.wg.Done()
+	timer := time.NewTimer(h.cfg.CloseTimeout)
+	defer timer.Stop()
+
+	select {
+	case <-workersDone: // 正常排空，走优雅路径
+		c.sendClosed.Store(true)
+
+		select {
+		case c.out <- Message{Type: websocket.CloseMessage, Data: info.payload}:
+		case <-c.writeDone: // 防止写协程已退出时仍向 out 发送消息造成永久阻塞
+		}
+
+		// 等待 writePump 写出关闭帧后退出
+		<-c.writeDone
+
+		_ = c.ws.Close()
+		h.invoke(c, "OnClose", h.hooks.OnClose)
+		h.wg.Done()
+	case <-timer.C: // 超时，走强制关闭路径
+		h.logger().Warn("wskit: graceful close drain timeout, force close",
+			"connID", c.connID, "userID", c.userID, "timeout", h.cfg.CloseTimeout)
+
+		c.sendClosed.Store(true)
+		if info.payload != nil {
+			deadline := time.Now().Add(min(h.cfg.WriteDeadline, h.cfg.CloseTimeout))
+			_ = c.ws.WriteControl(websocket.CloseMessage, info.payload, deadline)
+		}
+		// 通知 writePump 立即退出，丢弃 out 中剩余消息
+		close(c.writeStop)
+		_ = c.ws.Close()
+
+		// 等待 writePump 退出
+		<-c.writeDone
+
+		go func() { // 新开协程继续等待 worker 退出
+			<-workersDone
+			h.invoke(c, "OnClose", h.hooks.OnClose)
+			h.wg.Done()
+		}()
+	}
 }
 
 // 执行回调事件
@@ -512,9 +595,7 @@ func (h *Hub) invoke(c *Conn, name string, fn func(*Conn)) {
 	if fn == nil {
 		return
 	}
-
 	defer h.recoverHook(c, name)
-
 	fn(c)
 }
 
@@ -524,9 +605,7 @@ func (h *Hub) invokeConnect(c *Conn, r *http.Request) {
 	if fn == nil {
 		return
 	}
-
 	defer h.recoverHook(c, "OnConnect")
-
 	fn(c, r)
 }
 
@@ -536,7 +615,6 @@ func (h *Hub) recoverHook(c *Conn, name string) {
 	if r == nil {
 		return
 	}
-
 	h.logger().Error("wskit: panic in callback",
 		"callback", name, "connID", c.connID, "userID", c.userID, "panic", r, "stack", string(debug.Stack()))
 

@@ -24,6 +24,22 @@ type job struct {
 	data    []byte
 }
 
+// closeMode 关闭模式
+type closeMode uint8
+
+const (
+	closeNatural  closeMode = iota // 读错误 / 客户端断开，不写关闭帧
+	closeGraceful                  // 排空 jobs 与 out 后写关闭帧
+	closeFlush                     // 只排空 out 后写关闭帧，不等 jobs
+	closeForced                    // 立即写关闭帧，不等 jobs 与 out
+)
+
+// closeInfo 一次关闭的元信息
+type closeInfo struct {
+	mode    closeMode // 关闭模式
+	payload []byte    // 关闭帧 payload，nil 表示不写帧
+}
+
 // Conn 表示一条已建立的 WebSocket 连接
 type Conn struct {
 	connID     string
@@ -40,12 +56,13 @@ type Conn struct {
 	workers     sync.WaitGroup // 消费 jobs 队列的工作组，容量取自 [Config.HandlerConcurrency]
 	queuedBytes atomic.Int64   // 记录 jobs 中尚未处理的消息累计字节数，用于按字节上限判定慢消费者，上限为 [Config.HandlerQueueBytes]
 
-	done   chan struct{} // 表示 物理拆除已开始，此时关闭帧已经写出
-	closed atomic.Bool   // 表示 已进入关闭流程、不再接受新的发送
+	closeState atomic.Pointer[closeInfo] // 关闭状态，nil 表示未关闭
+	sendClosed atomic.Bool               // 表示出站已关闭，Send 返回 ErrConnClosed
+	writeStop  chan struct{}             // 用于通知 writePump 立即退出
+	writeDone  chan struct{}             // writePump 退出后关闭，表示写侧已结束
 
-	renewMiss int // 连续续期未命中次数
-
-	keys sync.Map // 连接级自定义数据
+	renewMiss int      // 连续续期未命中次数
+	keys      sync.Map // 连接级自定义数据
 }
 
 func newConn(h *Hub, ws *websocket.Conn, r *http.Request, userID, clientType string) *Conn {
@@ -57,7 +74,8 @@ func newConn(h *Hub, ws *websocket.Conn, r *http.Request, userID, clientType str
 		ws:         ws,
 		out:        make(chan Message, h.cfg.SendQueueSize),
 		jobs:       make(chan job, h.cfg.HandlerQueueSize),
-		done:       make(chan struct{}),
+		writeStop:  make(chan struct{}),
+		writeDone:  make(chan struct{}),
 	}
 
 	// 计算连接槽位
@@ -83,8 +101,13 @@ func (c *Conn) ClientType() string { return c.clientType }
 // TabID 返回浏览器标签页标识
 func (c *Conn) TabID() string { return c.tabID }
 
-// IsClosed 返回连接是否已关闭
-func (c *Conn) IsClosed() bool { return c.closed.Load() }
+// IsClosing 返回连接是否已进入关闭流程
+func (c *Conn) IsClosing() bool { return c.closeState.Load() != nil }
+
+// IsSendClosed 返回发送侧是否已关闭（Send 是否已不再接受消息）
+//
+// 优雅关闭排空 jobs 期间仍允许向客户端发送消息，此时返回 false；排空完成后才返回 true
+func (c *Conn) IsSendClosed() bool { return c.sendClosed.Load() }
 
 // RemoteAddr 返回客户端地址
 func (c *Conn) RemoteAddr() string { return c.ws.RemoteAddr().String() }
@@ -112,7 +135,7 @@ func (c *Conn) Del(key string) {
 //
 // 队列满时立即返回 [ErrSendQueueFull]，不阻塞调用方
 func (c *Conn) Send(m Message) error {
-	if c.closed.Load() {
+	if c.sendClosed.Load() {
 		return ErrConnClosed
 	}
 	select {
@@ -141,35 +164,6 @@ func (c *Conn) SendJSON(v any) error {
 	return c.Send(m)
 }
 
-// Close 以正常关闭码关闭连接
-func (c *Conn) Close() error { return c.CloseWithCode(websocket.CloseNormalClosure, "") }
-
-// CloseWithCode 以指定关闭码和说明关闭连接
-func (c *Conn) CloseWithCode(code int, text string) error {
-	if !c.closed.CompareAndSwap(false, true) {
-		return nil
-	}
-
-	// 关闭帧 payload 上限 125 字节，超长会导致控制帧写出失败，客户端收到 1006 而非预期关闭码
-	const maxReason = 123
-	if len(text) > maxReason {
-		text = text[:maxReason]
-		// 截断点可能落在多字节字符中间，向前回退到最近的合法边界
-		for len(text) > 0 && !utf8.ValidString(text) {
-			text = text[:len(text)-1]
-		}
-	}
-
-	payload := websocket.FormatCloseMessage(code, text)
-	select {
-	case c.out <- Message{Type: websocket.CloseMessage, Data: payload}:
-	default: // 队列满时直接关闭连接
-		_ = c.ws.WriteControl(websocket.CloseMessage, payload, time.Now().Add(c.hub.cfg.WriteDeadline))
-		_ = c.ws.Close()
-	}
-	return nil
-}
-
 // Meta 返回连接在集群中的位置信息快照
 func (c *Conn) Meta() ConnMeta {
 	return ConnMeta{
@@ -181,25 +175,82 @@ func (c *Conn) Meta() ConnMeta {
 	}
 }
 
+// Close 以正常关闭码发起优雅关闭
+//
+// 该方法只发起关闭流程，不等待关闭完成；连接彻底关闭以 OnClose 回调为准
+func (c *Conn) Close() { c.CloseWithCode(websocket.CloseNormalClosure, "") }
+
+// CloseWithCode 以指定关闭码和说明发起优雅关闭
+//
+// 该方法只发起关闭流程，不等待关闭完成;连接彻底关闭以 OnClose 回调为准
+func (c *Conn) CloseWithCode(code int, text string) {
+	c.beginClose(closeGraceful, code, text)
+}
+
+// beginClose 抢占关闭权并进入指定关闭模式
+//
+// 返回 false 表示已有其它路径发起关闭，本次未抢占到关闭权
+func (c *Conn) beginClose(mode closeMode, code int, text string) bool {
+	if c.closeState.Load() != nil {
+		return false
+	}
+	// 关闭帧 payload 上限 125 字节，超长会导致控制帧写出失败，客户端收到 1006 而非预期关闭码
+	const maxReason = 123
+	if len(text) > maxReason {
+		text = text[:maxReason]
+		// 截断点可能落在多字节字符中间，向前回退到最近的合法边界
+		for len(text) > 0 && !utf8.ValidString(text) {
+			text = text[:len(text)-1]
+		}
+	}
+	info := &closeInfo{
+		mode:    mode,
+		payload: websocket.FormatCloseMessage(code, text),
+	}
+	if !c.closeState.CompareAndSwap(nil, info) {
+		return false
+	}
+	c.wakeRead()
+	return true
+}
+
+// 让阻塞中的 ReadMessage 立即返回
+func (c *Conn) wakeRead() { _ = c.ws.SetReadDeadline(time.Now()) }
+
+// 刷新读超时；关闭流程开始后改为立即到期，确保读侧尽快退出
+func (c *Conn) refreshReadDeadline() error {
+	if c.IsClosing() {
+		return c.ws.SetReadDeadline(time.Now())
+	}
+	return c.ws.SetReadDeadline(time.Now().Add(c.hub.cfg.ReadDeadline))
+}
+
 // 循环向连接(客户端)写出消息
 func (c *Conn) writePump() {
 	ticker := time.NewTicker(c.hub.cfg.PingPeriod)
 	defer ticker.Stop()
-
-	defer func() { _ = c.ws.Close() }()
+	defer close(c.writeDone)
 
 	for {
 		select {
 		case m := <-c.out: // 写消息的 channel
 			_ = c.ws.SetWriteDeadline(time.Now().Add(c.hub.cfg.WriteDeadline))
 			if err := c.ws.WriteMessage(m.Type, m.Data); err != nil {
-				c.hub.reportError(c, err)
+				if !c.IsClosing() {
+					c.hub.reportError(c, err)
+				}
+				c.wakeRead()
 				return
 			}
 			if m.Type == websocket.CloseMessage {
 				return
 			}
 		case <-ticker.C:
+			// 已进入关闭流程时不再续期与探活
+			if c.IsClosing() {
+				continue
+			}
+
 			// 集群续期：同时校验注册记录是否存在、用户槽位是否仍归属本连接
 			ok, err := c.hub.registry.Renew(context.Background(), c.Meta())
 			switch {
@@ -213,23 +264,22 @@ func (c *Conn) writePump() {
 					c.hub.logger().Info("wskit: evict zombie connection after renew misses",
 						"connID", c.connID, "userID", c.userID, "clientType", c.clientType, "misses", c.renewMiss)
 
-					if !c.closed.CompareAndSwap(false, true) {
-						return // 已由其它路径发起关闭时无需重复写帧，直接退出
+					if !c.beginClose(closeForced, CloseCodeRouteMismatch, "replaced by a newer connection") {
+						continue // 已有其它路径发起关闭，写侧继续为其服务
 					}
-					// 已被顶替或条目过期，累计未命中，达到阈值后按僵尸连接关闭
-					_ = c.ws.SetWriteDeadline(time.Now().Add(c.hub.cfg.WriteDeadline))
-					_ = c.ws.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(CloseCodeRouteMismatch, "replaced by a newer connection"))
 					return
 				}
 			}
 
-			// 服务端心跳
-			// 续期未驱逐时才探活，避免客户端回 PONG 时撞上刚被关闭的 TCP 连接
+			// 服务端心跳：续期未驱逐时才探活，避免客户端回 PONG 时撞上刚被关闭的 TCP 连接
 			if err := c.ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(c.hub.cfg.WriteDeadline)); err != nil {
-				c.hub.reportError(c, err)
+				if !c.IsClosing() {
+					c.hub.reportError(c, err)
+				}
+				c.wakeRead()
 				return
 			}
-		case <-c.done: // 连接已关闭
+		case <-c.writeStop: // 通知写侧立即退出
 			return
 		}
 	}
@@ -240,36 +290,37 @@ func (c *Conn) readPump() {
 	defer c.hub.remove(c)
 
 	c.ws.SetReadLimit(c.hub.cfg.ReadLimit)
-	_ = c.ws.SetReadDeadline(time.Now().Add(c.hub.cfg.ReadDeadline))
+	_ = c.refreshReadDeadline()
 
 	// 服务端发 PING 客户端回 PONG
 	// PONG 消息的处理方法
 	c.ws.SetPongHandler(func(string) error {
-		return c.ws.SetReadDeadline(time.Now().Add(c.hub.cfg.ReadDeadline))
+		return c.refreshReadDeadline()
 	})
 
 	// 客户端发 PING 服务端回 PONG
 	// PING 消息的处理方法
 	c.ws.SetPingHandler(func(appData string) error {
 		_ = c.ws.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(c.hub.cfg.WriteDeadline))
-		return c.ws.SetReadDeadline(time.Now().Add(c.hub.cfg.ReadDeadline))
+		return c.refreshReadDeadline()
 	})
 
 	for {
+		if c.IsClosing() {
+			return
+		}
 		msgType, data, err := c.ws.ReadMessage()
 		if err != nil {
-			if websocket.IsUnexpectedCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+			if !c.IsClosing() && websocket.IsUnexpectedCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
 				c.hub.reportError(c, err)
 			}
 			return
 		}
-
 		// 客户端应用层心跳，客户端检测服务端是否存活
 		if msgType == websocket.TextMessage && len(data) == 4 && string(data) == "PING" {
 			_ = c.SendTextRaw(pongPayload)
 			continue
 		}
-
 		if !c.enqueue(job{msgType: msgType, data: data}) {
 			return
 		}
@@ -300,11 +351,13 @@ func (c *Conn) enqueue(j job) bool {
 
 // 按慢消费者关闭连接
 func (c *Conn) dropSlow(size int64, reason string) {
+	// 只有抢到关闭权才记录日志，避免关闭流程中队列满产生重复告警
+	if !c.beginClose(closeForced, CloseCodeSlowConsumer, "handler queue overflow") {
+		return
+	}
 	c.hub.logger().Warn("wskit: handler queue overflow, close slow connection",
 		"connID", c.connID, "userID", c.userID, "clientType", c.clientType,
 		"reason", reason, "messageSize", size, "queueSize", c.hub.cfg.HandlerQueueSize, "queueBytes", c.hub.cfg.HandlerQueueBytes)
-
-	_ = c.CloseWithCode(CloseCodeSlowConsumer, "handler queue overflow")
 }
 
 // 消费 job 队列中的消息
@@ -313,8 +366,7 @@ func (c *Conn) runWorker() {
 
 	limit := c.hub.cfg.HandlerQueueBytes
 	for j := range c.jobs {
-		// 出队即释放该消息占用的字节额度
-		if limit > 0 {
+		if limit > 0 { // 出队即释放该消息占用的字节额度
 			c.queuedBytes.Add(-int64(len(j.data)))
 		}
 		c.dispatch(j)

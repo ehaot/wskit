@@ -100,7 +100,7 @@ func (h *Hub) handleForwarded(payload []byte) {
 	case fwdKindKick: // 关闭本机上对应的僵尸连接
 		if c := h.pool.get(p.ConnID); c != nil {
 			h.logger().Info("wskit: kicking zombie connection", "connID", p.ConnID, "reason", p.Reason)
-			_ = c.CloseWithCode(CloseCodeReplaced, p.Reason)
+			c.beginClose(closeFlush, CloseCodeReplaced, p.Reason)
 		}
 	case fwdKindMessage: // 向本地连接投递消息
 		m := Message{Type: p.MsgType, Data: p.Data}
