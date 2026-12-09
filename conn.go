@@ -8,7 +8,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 )
@@ -22,26 +21,6 @@ var pongPayload = []byte("PONG")
 type job struct {
 	msgType int
 	data    []byte
-}
-
-// closeMode 关闭模式
-type closeMode uint8
-
-const (
-	// 读侧已失败（客户端主动断开、读超时、协议错误、超出读上限等），对端已不可用，不再写关闭帧，直接丢弃 out 并拆除连接
-	closeNatural closeMode = iota
-	// 业务主动关闭（Conn.Close/CloseWithCode、Hub.Remove、Hub.Close 停机），先等待排空 jobs，再排空 out 后写关闭帧
-	closeGraceful
-	// 连接被顶替或踢除（本地同槽位顶替、集群 kick），只排空 out，不等待排空 jobs，随后写关闭帧
-	closeFlush
-	// 保护性立即断开（慢消费者、集群续期未命中驱逐僵尸连接），直接写关闭帧并丢弃 out 中积压消息，不等待排空 jobs
-	closeForced
-)
-
-// closeInfo 一次关闭的元信息
-type closeInfo struct {
-	mode    closeMode // 关闭模式
-	payload []byte    // 关闭帧 payload，nil 表示不写帧
 }
 
 // Conn 表示一条已建立的 WebSocket 连接
@@ -135,42 +114,6 @@ func (c *Conn) Del(key string) {
 	c.keys.Delete(key)
 }
 
-// Send 把消息放入发送队列
-//
-// 队列满时立即返回 [ErrSendQueueFull]，不阻塞调用方
-func (c *Conn) Send(m Message) error {
-	if m.Type != websocket.TextMessage && m.Type != websocket.BinaryMessage {
-		return ErrInvalidMessageType
-	}
-	if c.sendClosed.Load() {
-		return ErrConnClosed
-	}
-	select {
-	case c.out <- m:
-		return nil
-	default:
-		return ErrSendQueueFull
-	}
-}
-
-// SendText 发送文本消息
-func (c *Conn) SendText(s string) error { return c.Send(Text(s)) }
-
-// SendTextRaw 以文本帧发送字节切片
-func (c *Conn) SendTextRaw(b []byte) error { return c.Send(TextRaw(b)) }
-
-// SendBinary 发送二进制消息
-func (c *Conn) SendBinary(b []byte) error { return c.Send(Binary(b)) }
-
-// SendJSON 将 v 序列化为 JSON 后发送
-func (c *Conn) SendJSON(v any) error {
-	m, err := JSON(v)
-	if err != nil {
-		return err
-	}
-	return c.Send(m)
-}
-
 // Meta 返回连接在集群中的位置信息快照
 func (c *Conn) Meta() ConnMeta {
 	return ConnMeta{
@@ -180,45 +123,6 @@ func (c *Conn) Meta() ConnMeta {
 		TabID:      c.tabID,
 		NodeID:     c.hub.nodeID,
 	}
-}
-
-// Close 以正常关闭码发起优雅关闭
-//
-// 该方法只发起关闭流程，不等待关闭完成；连接彻底关闭以 OnClose 回调为准
-func (c *Conn) Close() { c.CloseWithCode(websocket.CloseNormalClosure, "") }
-
-// CloseWithCode 以指定关闭码和说明发起优雅关闭
-//
-// 该方法只发起关闭流程，不等待关闭完成;连接彻底关闭以 OnClose 回调为准
-func (c *Conn) CloseWithCode(code int, text string) {
-	c.beginClose(closeGraceful, code, text)
-}
-
-// beginClose 抢占关闭权并进入指定关闭模式
-//
-// 返回 false 表示已有其它路径发起关闭，本次未抢占到关闭权
-func (c *Conn) beginClose(mode closeMode, code int, text string) bool {
-	if c.closeState.Load() != nil {
-		return false
-	}
-	// 关闭帧 payload 上限 125 字节，超长会导致控制帧写出失败，客户端收到 1006 而非预期关闭码
-	const maxReason = 123
-	if len(text) > maxReason {
-		text = text[:maxReason]
-		// 截断点可能落在多字节字符中间，向前回退到最近的合法边界
-		for len(text) > 0 && !utf8.ValidString(text) {
-			text = text[:len(text)-1]
-		}
-	}
-	info := &closeInfo{
-		mode:    mode,
-		payload: websocket.FormatCloseMessage(code, text),
-	}
-	if !c.closeState.CompareAndSwap(nil, info) {
-		return false
-	}
-	c.wakeRead()
-	return true
 }
 
 // 让阻塞中的 ReadMessage 立即返回
