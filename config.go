@@ -80,7 +80,8 @@ func resolve(c Config) setting {
 	case c.HandlerQueueBytes == -1:
 		s.HandlerQueueBytes = 0
 	case c.HandlerQueueBytes > 0:
-		s.HandlerQueueBytes = c.HandlerQueueBytes
+		// 字节上限不得小于单条消息上限，否则一条合法的大消息就会被直接判定为慢消费者
+		s.HandlerQueueBytes = max(c.HandlerQueueBytes, s.ReadLimit)
 	}
 
 	return s

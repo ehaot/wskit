@@ -13,6 +13,8 @@ var (
 	ErrConnClosed = errors.New("wskit: connection is closed")
 	// ErrSendQueueFull 表示连接的发送队列已满，消息被丢弃
 	ErrSendQueueFull = errors.New("wskit: send queue is full")
+	// ErrInvalidMessageType 表示消息类型不是文本帧或二进制帧
+	ErrInvalidMessageType = errors.New("wskit: invalid message type")
 	// ErrConnNotFound 表示连接不存在或已不在连接池中
 	ErrConnNotFound = errors.New("wskit: connection not found")
 )

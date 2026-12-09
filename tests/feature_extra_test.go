@@ -143,10 +143,11 @@ func TestFeatureQueueBytesLimit(t *testing.T) {
 	release := make(chan struct{})
 
 	_, url, stop := startHub(t, wskit.Config{
+		ReadLimit:          4096, // 与字节上限对齐：单帧合法，多帧累计超限才判定慢消费者
 		ReadDeadline:       10 * time.Second,
 		HandlerConcurrency: 1,
 		HandlerQueueSize:   100,
-		HandlerQueueBytes:  1024,
+		HandlerQueueBytes:  4096,
 	}, wskit.Hooks{
 		OnMessage: func(*wskit.Conn, []byte) {
 			select {
@@ -177,6 +178,10 @@ func TestFeatureQueueBytesLimit(t *testing.T) {
 
 	if err := ws.WriteMessage(websocket.TextMessage, []byte(strings.Repeat("x", 4096))); err != nil {
 		t.Fatalf("write big: %v", err)
+	}
+	// 单帧等于上限不会触发，再补一帧使累计字节超限
+	if err := ws.WriteMessage(websocket.TextMessage, []byte("y")); err != nil {
+		t.Fatalf("write extra: %v", err)
 	}
 	// 慢消费者走强制关闭：关闭帧立即写出，客户端应稳定收到 4003
 	expectCloseCode(t, ws, wskit.CloseCodeSlowConsumer)

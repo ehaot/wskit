@@ -60,9 +60,8 @@ func NewWithConfig(cfg Config) *Hub {
 		clientType: defaultClientType,
 		tabID:      defaultTabID,
 		Upgrader: &websocket.Upgrader{
-			ReadBufferSize:    1024,
-			WriteBufferSize:   1024,
-			EnableCompression: true,
+			ReadBufferSize:  1024,
+			WriteBufferSize: 1024,
 		},
 	}
 
@@ -108,7 +107,23 @@ func (h *Hub) Upgrade(w http.ResponseWriter, r *http.Request) error {
 
 	c := newConn(h, wsConn, r, userID, clientType)
 
-	if evicted := h.pool.add(c); evicted != nil {
+	evicted := h.pool.add(c)
+
+	// 入池后复查 Hub 是否已关闭：Hub.Close() 在 pool.rangeAll 后如果有新连接入池会导致该连接无法被关闭
+	h.mu.RLock()
+	closed := h.closed
+	h.mu.RUnlock()
+	if closed {
+		h.pool.remove(c)
+		// 读写协程尚未启动，直接写关闭帧后关闭底层连接
+		_ = wsConn.WriteControl(websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseGoingAway, "server shutting down"),
+			time.Now().Add(h.cfg.WriteDeadline))
+		_ = wsConn.Close()
+		return ErrClosed
+	}
+
+	if evicted != nil {
 		h.logger().Info("wskit: evict local duplicate connection",
 			"userID", userID, "clientType", clientType, "tabID", c.tabID, "oldConnID", evicted.connID, "newConnID", c.connID)
 

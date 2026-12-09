@@ -28,10 +28,14 @@ type job struct {
 type closeMode uint8
 
 const (
-	closeNatural  closeMode = iota // 读错误 / 客户端断开，不写关闭帧
-	closeGraceful                  // 排空 jobs 与 out 后写关闭帧
-	closeFlush                     // 只排空 out 后写关闭帧，不等 jobs
-	closeForced                    // 立即写关闭帧，不等 jobs 与 out
+	// 读侧已失败（客户端主动断开、读超时、协议错误、超出读上限等），对端已不可用，不再写关闭帧，直接丢弃 out 并拆除连接
+	closeNatural closeMode = iota
+	// 业务主动关闭（Conn.Close/CloseWithCode、Hub.Remove、Hub.Close 停机），先等待排空 jobs，再排空 out 后写关闭帧
+	closeGraceful
+	// 连接被顶替或踢除（本地同槽位顶替、集群 kick），只排空 out，不等待排空 jobs，随后写关闭帧
+	closeFlush
+	// 保护性立即断开（慢消费者、集群续期未命中驱逐僵尸连接），直接写关闭帧并丢弃 out 中积压消息，不等待排空 jobs
+	closeForced
 )
 
 // closeInfo 一次关闭的元信息
@@ -135,6 +139,9 @@ func (c *Conn) Del(key string) {
 //
 // 队列满时立即返回 [ErrSendQueueFull]，不阻塞调用方
 func (c *Conn) Send(m Message) error {
+	if m.Type != websocket.TextMessage && m.Type != websocket.BinaryMessage {
+		return ErrInvalidMessageType
+	}
 	if c.sendClosed.Load() {
 		return ErrConnClosed
 	}
@@ -219,10 +226,13 @@ func (c *Conn) wakeRead() { _ = c.ws.SetReadDeadline(time.Now()) }
 
 // 刷新读超时；关闭流程开始后改为立即到期，确保读侧尽快退出
 func (c *Conn) refreshReadDeadline() error {
+	// 先按正常超时续期，再检查关闭状态
+	// 若 beginClose 的唤醒恰好落在检查与设值之间，会被本次续期覆盖，故设值后需再检查并补一次立即到期
+	err := c.ws.SetReadDeadline(time.Now().Add(c.hub.cfg.ReadDeadline))
 	if c.IsClosing() {
 		return c.ws.SetReadDeadline(time.Now())
 	}
-	return c.ws.SetReadDeadline(time.Now().Add(c.hub.cfg.ReadDeadline))
+	return err
 }
 
 // 循环向连接(客户端)写出消息
@@ -301,8 +311,11 @@ func (c *Conn) readPump() {
 	// 客户端发 PING 服务端回 PONG
 	// PING 消息的处理方法
 	c.ws.SetPingHandler(func(appData string) error {
-		_ = c.ws.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(c.hub.cfg.WriteDeadline))
-		return c.refreshReadDeadline()
+		err := c.ws.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(c.hub.cfg.WriteDeadline))
+		if err == nil {
+			err = c.refreshReadDeadline()
+		}
+		return err
 	})
 
 	for {
