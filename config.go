@@ -11,7 +11,6 @@ import (
 // Config 配置项
 //
 // 取值约定：
-//
 //   - n > 0   使用该值
 //   - n == 0  使用默认值(零值即「未设置」)
 //   - n == -1 禁用该特性，仅 [HandlerQueueBytes] 支持；其余字段负值同样回退默认值
@@ -136,6 +135,16 @@ type Hooks struct {
 
 	// OnError 在读写过程中发生错误时回调
 	OnError func(*Conn, error)
+
+	// OnSendAborted 在消息写出失败、连接拆除时回调
+	//
+	// 把未写出的消息交给业务侧处理，避免消息丢失，回调在连接拆除流程中同步执行，必须快速返回
+	//
+	// 回调参数：
+	//   - failed 触发写失败的消息，非写错误时为 nil
+	//   - dropped 发送队列中从未被写协程取走的消息
+	//   - cause 触发失败的写错误，非写错误关闭时为 nil
+	OnSendAborted func(c *Conn, failed *Message, dropped []Message, cause error)
 }
 
 // SetLogger 注入日志器
@@ -171,6 +180,9 @@ func (h *Hub) SetHooks(hks Hooks) {
 	}
 	if hks.OnError != nil {
 		h.hooks.OnError = hks.OnError
+	}
+	if hks.OnSendAborted != nil {
+		h.hooks.OnSendAborted = hks.OnSendAborted
 	}
 }
 

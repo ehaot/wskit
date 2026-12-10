@@ -23,6 +23,12 @@ type job struct {
 	data    []byte
 }
 
+// writeFailure 记录首个写失败的业务消息
+type writeFailure struct {
+	msg Message
+	err error
+}
+
 // Conn 表示一条已建立的 WebSocket 连接
 type Conn struct {
 	connID     string
@@ -40,9 +46,10 @@ type Conn struct {
 	queuedBytes atomic.Int64   // 记录 jobs 中尚未处理的消息累计字节数，用于按字节上限判定慢消费者，上限为 [Config.HandlerQueueBytes]
 
 	closeState atomic.Pointer[closeInfo] // 关闭状态，nil 表示未关闭
-	sendClosed atomic.Bool               // 表示出站已关闭，Send 返回 ErrConnClosed
+	sendClosed atomic.Bool               // 表示是否仍允许向客户端发送消息
 	writeStop  chan struct{}             // 用于通知 writePump 立即退出
 	writeDone  chan struct{}             // writePump 退出后关闭，表示写侧已结束
+	writeFail  *writeFailure             // 首个写失败的业务消息
 
 	renewMiss int      // 连续续期未命中次数
 	keys      sync.Map // 连接级自定义数据
@@ -87,9 +94,11 @@ func (c *Conn) TabID() string { return c.tabID }
 // IsClosing 返回连接是否已进入关闭流程
 func (c *Conn) IsClosing() bool { return c.closeState.Load() != nil }
 
-// IsSendClosed 返回发送侧是否已关闭（Send 是否已不再接受消息）
+// IsSendClosed 返回发送侧是否已关闭（是否仍允许向客户端发送消息）
 //
 // 优雅关闭排空 jobs 期间仍允许向客户端发送消息，此时返回 false；排空完成后才返回 true
+//
+// 写协程写失败时发送侧同样不可用，会提前返回 true
 func (c *Conn) IsSendClosed() bool { return c.sendClosed.Load() }
 
 // RemoteAddr 返回客户端地址
@@ -128,12 +137,12 @@ func (c *Conn) Meta() ConnMeta {
 // 让阻塞中的 ReadMessage 立即返回
 func (c *Conn) wakeRead() { _ = c.ws.SetReadDeadline(time.Now()) }
 
-// 刷新读超时；关闭流程开始后改为立即到期，确保读侧尽快退出
+// 刷新读超时；关闭流程开始或写侧已失败后改为立即到期，确保读侧尽快退出
 func (c *Conn) refreshReadDeadline() error {
 	// 先按正常超时续期，再检查关闭状态
 	// 若 beginClose 的唤醒恰好落在检查与设值之间，会被本次续期覆盖，故设值后需再检查并补一次立即到期
 	err := c.ws.SetReadDeadline(time.Now().Add(c.hub.cfg.ReadDeadline))
-	if c.IsClosing() {
+	if c.IsClosing() || c.IsSendClosed() {
 		return c.ws.SetReadDeadline(time.Now())
 	}
 	return err
@@ -150,9 +159,14 @@ func (c *Conn) writePump() {
 		case m := <-c.out: // 写消息的 channel
 			_ = c.ws.SetWriteDeadline(time.Now().Add(c.hub.cfg.WriteDeadline))
 			if err := c.ws.WriteMessage(m.Type, m.Data); err != nil {
+				// 只记录业务帧，关闭帧写失败不算业务消息
+				if m.Type == websocket.TextMessage || m.Type == websocket.BinaryMessage {
+					c.writeFail = &writeFailure{msg: m, err: err}
+				}
 				if !c.IsClosing() {
 					c.hub.reportError(c, err)
 				}
+				c.sendClosed.Store(true)
 				c.wakeRead()
 				return
 			}
@@ -190,6 +204,7 @@ func (c *Conn) writePump() {
 				if !c.IsClosing() {
 					c.hub.reportError(c, err)
 				}
+				c.sendClosed.Store(true)
 				c.wakeRead()
 				return
 			}

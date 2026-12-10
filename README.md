@@ -236,6 +236,11 @@ type IForwarder interface {
 单条发送失败时返回 `ErrSendQueueFull` / `ErrConnClosed` / `ErrConnNotFound` 等哨兵错误；
 批量发送返回聚合错误，仍可用 `errors.Is` 判断上述哨兵错误，用 `errors.As` 取出底层原始错误。
 
+`Send` 返回 nil 只代表消息已进入发送队列，**不代表已经写出或客户端已收到**。连接拆除时仍未
+写出的消息会通过 `OnSendAborted` 一次性交回业务：`failed` 是写失败的那条（可能已部分写出，
+重发有重复风险），`dropped` 是队列中从未尝试写的消息（确定没有写出）。框架不保证送达，
+需要可靠投递时请业务侧按 `msgID` 做 ACK 与去重后重发。
+
 ### Conn
 
 | 方法 | 说明 |
@@ -245,7 +250,7 @@ type IForwarder interface {
 | `IsClosing() bool` | 是否已进入关闭流程 |
 | `IsSendClosed() bool` | 发送侧是否已关闭（优雅关闭排空 jobs 期间仍为 false） |
 | `Set(key, val) / Get(key) / Del(key)` | 连接级自定义数据，并发安全；`Set` 传 nil 等同删除 |
-| `Send(Message) error` | 放入发送队列，队列满立即返回，不阻塞 |
+| `Send(Message) error` | 放入发送队列，队列满立即返回，不阻塞；返回 nil 仅表示入队成功 |
 | `SendText(string) / SendTextRaw([]byte)` | 发送文本帧 |
 | `SendBinary([]byte)` | 发送二进制帧 |
 | `SendJSON(any) error` | 序列化为 JSON 后发送 |
@@ -345,6 +350,11 @@ hub := wskit.NewWithConfig(wskit.Config{
 `CloseTimeout` 约束优雅关闭等待 jobs 的上限，超时后转为强制关闭。`OnClose` 会在该连接的
 所有 handler 执行完毕后触发。
 
+优雅关闭会排空发送队列，不会触发 `OnSendAborted`；强制关闭、慢消费者、续期未命中、读写失败
+等路径丢弃发送队列时，会先通过 `OnSendAborted` 交回未写出的消息，再触发 `OnClose`。
+回调执行时连接已移出连接池并拒绝发送，禁止在回调中调用 `Conn.Send` 或 `Hub.SendConn`，
+重发应交给业务存储与后续补发链路。
+
 ## 关闭码
 
 服务端主动断开时使用 RFC 6455 私有区间 4000–4999：
@@ -371,6 +381,7 @@ hub := wskit.NewWithConfig(wskit.Config{
 | `OnBinaryMessage(*Conn, []byte)` | 收到二进制帧 |
 | `OnUnrouted(*Conn, string, json.RawMessage)` | 带 route 但路由未命中 |
 | `OnError(*Conn, error)` | 读写或回调执行过程中发生错误 |
+| `OnSendAborted(*Conn, *Message, []Message, error)` | 连接拆除时仍有未写出的出站消息；失败消息可能已部分写出，队列消息确定未写出 |
 
 `OnConnect` 中如需使用握手请求信息（Header、Cookie、URL 参数），应当场取出并通过
 `Conn.Set` 保存；回调返回后不要继续持有 `*http.Request`，也不要读取 `r.Body`。

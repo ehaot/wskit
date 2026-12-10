@@ -104,6 +104,7 @@ func (h *Hub) remove(c *Conn) {
 		// 等关闭帧真正写出后再释放 socket，避免把关闭帧截断
 		<-c.writeDone
 		_ = c.ws.Close()
+		h.reportAborted(c)
 
 		go func() {
 			c.workers.Wait()
@@ -122,6 +123,7 @@ func (h *Hub) remove(c *Conn) {
 		// 先关 socket 打断可能卡住的 WriteMessage，再等写协程退出
 		_ = c.ws.Close()
 		<-c.writeDone
+		h.reportAborted(c)
 
 		go func() {
 			c.workers.Wait()
@@ -157,6 +159,7 @@ func (h *Hub) closeGraceful(c *Conn, info *closeInfo) {
 		<-c.writeDone
 
 		_ = c.ws.Close()
+		h.reportAborted(c)
 		h.invoke(c, "OnClose", h.hooks.OnClose)
 		h.wg.Done()
 	case <-timer.C: // 超时，走强制关闭路径
@@ -174,6 +177,7 @@ func (h *Hub) closeGraceful(c *Conn, info *closeInfo) {
 
 		// 等待 writePump 退出
 		<-c.writeDone
+		h.reportAborted(c)
 
 		go func() { // 新开协程继续等待 worker 退出
 			<-workersDone
@@ -220,4 +224,44 @@ func (c *Conn) beginClose(mode closeMode, code int, text string) bool {
 	}
 	c.wakeRead()
 	return true
+}
+
+// 把连接拆除时未写出的出站消息交回业务
+func (h *Hub) reportAborted(c *Conn) {
+	fn := h.hooks.OnSendAborted
+	if fn == nil {
+		return
+	}
+	failed := c.writeFail
+	c.writeFail = nil
+
+	var dropped []Message
+	if n := len(c.out); n > 0 {
+		dropped = make([]Message, 0, n)
+	drain:
+		for {
+			select {
+			case m := <-c.out:
+				// 只上报业务消息，关闭帧等控制帧不计入
+				if m.Type == websocket.TextMessage || m.Type == websocket.BinaryMessage {
+					dropped = append(dropped, m)
+				}
+			default:
+				break drain
+			}
+		}
+	}
+	if failed == nil && len(dropped) == 0 {
+		return
+	}
+	defer h.recoverHook(c, "OnSendAborted")
+
+	var (
+		fm    *Message
+		cause error
+	)
+	if failed != nil {
+		fm, cause = &failed.msg, failed.err
+	}
+	fn(c, fm, dropped, cause)
 }
