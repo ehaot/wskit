@@ -112,6 +112,11 @@ func TestFeatureRedisRegistryEviction(t *testing.T) {
 		t.Fatalf("顶替后 LookupByUser = %+v, err = %v", metas, err)
 	}
 
+	// 同一连接重复注册（心跳重注册）不应把自己当作被顶替的旧连接
+	if ev := mustRegister(t, ctx, reg, second); ev != nil {
+		t.Fatalf("同一连接重复注册 evicted = %+v, want nil", ev)
+	}
+
 	// 多 tab 场景：不同 TabID 属于不同槽位，不会互相顶替
 	tab1 := wskit.ConnMeta{ConnID: "c3", UserID: "u2", ClientType: "web", TabID: "t1", NodeID: "n1"}
 	tab2 := wskit.ConnMeta{ConnID: "c4", UserID: "u2", ClientType: "web", TabID: "t2", NodeID: "n1"}
@@ -432,6 +437,48 @@ func TestFeatureRedisForwarder(t *testing.T) {
 	case v := <-got:
 		t.Fatalf("关闭后仍收到 %q", v)
 	case <-time.After(500 * time.Millisecond):
+	}
+}
+
+// TestFeatureRedisForwarderResubscribe 覆盖未退订直接重新订阅：
+// 旧 PubSub 应被关闭，之后只接收新节点的消息，不再收到旧节点频道内容
+func TestFeatureRedisForwarderResubscribe(t *testing.T) {
+	cli, prefix := newTestRedis(t)
+	ctx := context.Background()
+	f := redisx.NewForwarder(cli, redisx.WithKeyPrefix(prefix))
+	pub := redisx.NewForwarder(cli, redisx.WithKeyPrefix(prefix))
+	defer func() {
+		_ = f.Close()
+		_ = pub.Close()
+	}()
+
+	got := make(chan string, 64)
+	h := func(payload []byte) {
+		select {
+		case got <- string(payload):
+		default:
+		}
+	}
+
+	if err := f.Subscribe(ctx, "node-1", h); err != nil {
+		t.Fatalf("首次 Subscribe: %v", err)
+	}
+	waitPublish(t, func() { _ = pub.Publish(ctx, "node-1", []byte("one")) }, got, "one")
+	drainStrings(got)
+
+	// 不先 Unsubscribe，直接订阅新节点
+	if err := f.Subscribe(ctx, "node-2", h); err != nil {
+		t.Fatalf("重新 Subscribe: %v", err)
+	}
+	waitPublish(t, func() { _ = pub.Publish(ctx, "node-2", []byte("two")) }, got, "two")
+	drainStrings(got)
+
+	// 旧节点频道应随旧 PubSub 一起关闭，不再投递
+	_ = pub.Publish(ctx, "node-1", []byte("stale"))
+	select {
+	case v := <-got:
+		t.Fatalf("重新订阅后仍收到旧节点消息 %q", v)
+	case <-time.After(300 * time.Millisecond):
 	}
 }
 

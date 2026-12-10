@@ -17,6 +17,7 @@ func (c *Conn) Send(m Message) error {
 		return ErrConnClosed
 	}
 	select {
+	// 与拆除存在极窄竞态：若入队正好落在连接关闭清理时排空 out 之后，本条消息会静默丢失
 	case c.out <- m:
 		return nil
 	default:

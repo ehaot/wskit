@@ -17,7 +17,7 @@ import (
 )
 
 // 本文件补充现有功能测试未覆盖的路径：控制帧心跳、读超时、关闭上下文超时、
-// 队列字节上限、钩子 panic、OnError、日志器、发送边界与连接快照
+// 队列字节上限、钩子 panic、OnError、日志器、发送边界、连接快照与停机并发建连
 
 // ---------------------------------------------------------------- 心跳与超时
 
@@ -554,5 +554,133 @@ func TestFeatureUpgradeAfterClose(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/ws", nil)
 	if err := hub.Upgrade(rec, req); !errors.Is(err, wskit.ErrClosed) {
 		t.Fatalf("Upgrade err = %v, want ErrClosed", err)
+	}
+}
+
+// TestFeatureCloseDuringUpgradeStorm 校验停机与并发建连同时发生时不漏关连接
+//
+// 覆盖 Hub.Close 与 Hub.Upgrade 的竞态：Close 置位 closed 后只遍历一次连接池，
+// 若新连接在其所在分片被扫过之后才入池，就会漏关并导致 wg.Wait() 永远等不到它。
+// Upgrade 在 pool.add 之后复查 closed，命中则自行回滚入池、写 1001 关闭帧并关闭底层连接。
+//
+// 断言两点：
+//  1. Hub.Close 在超时前返回 nil（未命中修复时会因残留连接而超时返回 ctx.Err()）；
+//  2. 关闭完成后连接池为空（无残留连接）。
+//
+// 该用例靠「并发建连 + 在洪峰中掐时机停机」撞窗口，属于概率性护栏：
+// 15 轮 × 100 并发既能把命中率做高，也能把耗时控制在 1s 左右。
+func TestFeatureCloseDuringUpgradeStorm(t *testing.T) {
+	const (
+		rounds = 15
+		dials  = 100
+	)
+
+	for round := 0; round < rounds; round++ {
+		hub, url, stop := startHub(t, wskit.Config{}, wskit.Hooks{})
+
+		var mu sync.Mutex
+		clients := make([]*websocket.Conn, 0, dials)
+		var wg sync.WaitGroup
+		for range dials {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				ws, _, err := newDialer().Dial(url, nil)
+				if err != nil {
+					return // 停机后握手失败属于预期
+				}
+				mu.Lock()
+				clients = append(clients, ws)
+				mu.Unlock()
+			}()
+		}
+
+		// 让一部分连接先完成握手，再把停机时机落在建连洪峰中间
+		time.Sleep(time.Duration(round%4) * time.Millisecond)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := hub.Close(ctx)
+		cancel()
+		if err != nil {
+			t.Fatalf("第 %d 轮 Hub.Close 未按时返回：%v", round, err)
+		}
+		if n := hub.Count(); n != 0 {
+			t.Fatalf("第 %d 轮停机后残留连接 %d 条", round, n)
+		}
+
+		wg.Wait()
+		closeAll(clients)
+		stop()
+	}
+}
+
+// TestFeatureSendQueueFull 校验发送队列满时 Send 立即返回 ErrSendQueueFull：
+// 批量发送 API 的聚合错误可用 errors.Is 识别该原因，且发送失败不会关闭连接
+func TestFeatureSendQueueFull(t *testing.T) {
+	hub, url, conns, stop := startHubBlockingWriteWithConfig(t,
+		wskit.Config{SendQueueSize: 1},
+		wskit.Hooks{OnConnAuthn: testAuth})
+
+	ws := dialWSQuery(t, url, "uid=u1")
+	defer func() {
+		_ = ws.Close()
+		stop()
+	}()
+
+	// "failed" 被写协程取走并阻塞在首次 Write 上，发送队列此时为空
+	bc := blockFirstWrite(t, hub, conns)
+	c := hub.Conns()[0]
+
+	// 唯一槽位被占满后，后续发送应立即失败而不是阻塞
+	if err := c.SendText("q1"); err != nil {
+		t.Fatalf("SendText(q1): %v", err)
+	}
+	if err := c.SendText("q2"); !errors.Is(err, wskit.ErrSendQueueFull) {
+		t.Fatalf("队列满 Send err = %v, want ErrSendQueueFull", err)
+	}
+
+	// 批量发送的聚合错误同样能识别出队列满
+	err := hub.SendUser("u1", wskit.Text("q3"))
+	if !errors.Is(err, wskit.ErrSendQueueFull) {
+		t.Fatalf("SendUser err = %v, want ErrSendQueueFull", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "queueFull=1") {
+		t.Fatalf("聚合错误文本 = %v, want 含 queueFull=1", err)
+	}
+
+	// 发送队列满不应被当作连接异常
+	if n := hub.Count(); n != 1 {
+		t.Fatalf("连接数 = %d, want 1", n)
+	}
+	if c.IsSendClosed() {
+		t.Fatal("队列满不应关闭发送侧")
+	}
+
+	bc.release <- errors.New("forced write failure")
+}
+
+// TestFeaturePingPeriodClamped 校验 PingPeriod 不小时会按 ReadDeadline 自动钳制：
+// 即使配置了大于读超时的心跳周期，空闲连接也能被心跳续期而不被误判断开
+func TestFeaturePingPeriodClamped(t *testing.T) {
+	hub, url, stop := startHub(t, wskit.Config{
+		ReadDeadline: time.Second,
+		PingPeriod:   10 * time.Second, // 大于读超时，NewWithConfig 会钳制为 500ms
+	}, wskit.Hooks{})
+	ws := dialWS(t, url)
+	defer teardown(stop, []*websocket.Conn{ws})
+
+	// 必须持续读，gorilla 默认 PING handler 才会自动回 PONG
+	go func() {
+		for {
+			if _, _, err := ws.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}()
+
+	// 超过一个读超时后连接仍在，说明心跳周期已被钳制到读超时以内
+	time.Sleep(1800 * time.Millisecond)
+	if n := hub.Count(); n != 1 {
+		t.Fatalf("空闲连接被误断开，连接数 = %d, want 1", n)
 	}
 }

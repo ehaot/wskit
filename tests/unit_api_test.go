@@ -301,6 +301,85 @@ func TestUnitContextBind(t *testing.T) {
 	}
 }
 
+// TestUnitSendInvalidMessageType 校验 Send 只接受文本帧与二进制帧：
+// PING/PONG/关闭帧等控制帧会立即返回 ErrInvalidMessageType，且不占用发送队列、不影响连接后续收发
+func TestUnitSendInvalidMessageType(t *testing.T) {
+	connCh := make(chan *wskit.Conn, 1)
+	_, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
+		OnConnect: func(c *wskit.Conn, _ *http.Request) { connCh <- c },
+	})
+	ws := dialWS(t, url)
+	defer teardown(stop, []*websocket.Conn{ws})
+
+	var c *wskit.Conn
+	select {
+	case c = <-connCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("OnConnect 未回调")
+	}
+
+	for _, typ := range []int{websocket.PingMessage, websocket.PongMessage, websocket.CloseMessage, 0} {
+		if err := c.Send(wskit.Message{Type: typ, Data: []byte("x")}); !errors.Is(err, wskit.ErrInvalidMessageType) {
+			t.Fatalf("Send(type=%d) err = %v, want ErrInvalidMessageType", typ, err)
+		}
+	}
+
+	// 非法类型被拒绝后，连接仍可正常发送合法消息
+	if err := c.SendText("ok"); err != nil {
+		t.Fatalf("SendText: %v", err)
+	}
+	if got := readTextMsg(t, ws); got != "ok" {
+		t.Fatalf("resp = %q, want ok", got)
+	}
+}
+
+// TestUnitSetHooksMerge 校验 SetHooks 只覆盖非 nil 字段：
+// 先注入 OnConnect、再注入 OnMessage，两次注入的回调都应生效而不是互相覆盖
+func TestUnitSetHooksMerge(t *testing.T) {
+	connected := make(chan struct{}, 1)
+	msgCh := make(chan string, 1)
+
+	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
+		OnConnect: func(*wskit.Conn, *http.Request) {
+			select {
+			case connected <- struct{}{}:
+			default:
+			}
+		},
+	})
+	defer stop()
+
+	// 第二次注入只提供 OnMessage，OnConnect 必须保留
+	hub.SetHooks(wskit.Hooks{
+		OnMessage: func(_ *wskit.Conn, data []byte) {
+			select {
+			case msgCh <- string(data):
+			default:
+			}
+		},
+	})
+
+	ws := dialWS(t, url)
+	defer teardown(stop, []*websocket.Conn{ws})
+
+	select {
+	case <-connected:
+	case <-time.After(3 * time.Second):
+		t.Fatal("第二次 SetHooks 后 OnConnect 丢失")
+	}
+	if err := ws.WriteMessage(websocket.TextMessage, []byte("hi")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	select {
+	case got := <-msgCh:
+		if got != "hi" {
+			t.Fatalf("OnMessage = %q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("OnMessage 未生效")
+	}
+}
+
 // TestUnitRouterOverride 校验同一路由重复注册时以后注册的 handler 为准
 func TestUnitRouterOverride(t *testing.T) {
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{})

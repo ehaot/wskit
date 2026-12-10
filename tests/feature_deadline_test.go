@@ -1,6 +1,8 @@
 package tests
 
-// 本文件用于实测 refreshReadDeadline 的「关闭唤醒被心跳续期覆盖」竞态。
+// 本文件用于实测 refreshReadDeadline 的「唤醒被续期覆盖」竞态：
+//   - 心跳续期覆盖关闭唤醒（TestCloseWakeupOverwrittenByHeartbeat）；
+//   - readPump 启动续期覆盖写失败唤醒（TestReadDeadlineNotRefreshedAfterWriteFailure）。
 //
 // 竞态本质（先检查后设值 TOCTOU）：
 //   1. readPump 在处理控制帧（PING/PONG）时调用 refreshReadDeadline：
@@ -19,6 +21,7 @@ package tests
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -190,5 +193,94 @@ func TestCloseWakeupOverwrittenByHeartbeat(t *testing.T) {
 			t.Fatalf("第 %d 次关闭被心跳续期覆盖：时延 %v >= 阈值 %v（覆盖后需等满 ReadDeadline %v）",
 				i+1, latency.Round(time.Millisecond), threshold, readDeadline)
 		}
+	}
+}
+
+// TestReadDeadlineNotRefreshedAfterWriteFailure 验证写侧在 readPump 启动前失败时，读侧不会被续期覆盖
+//
+// 场景：writePump 已启动、readPump 尚未启动（Upgrade 在两者之间同步执行 OnConnect），
+// OnConnect 内推送消息时底层写失败，writePump 置位 sendClosed 并 wakeRead（SetReadDeadline(now)）。
+// 若 readPump 启动时的 refreshReadDeadline 只判断 IsClosing()，会把立即到期覆盖成 now+ReadDeadline，
+// 读侧要等满一个读超时才能退出，连接、协程与注册表条目被白白滞留。
+//
+// 判定标准：ReadDeadline=1s 时，写失败到 OnClose 的时延必须小于 400ms；
+// 修复前该时延接近 ReadDeadline。
+func TestReadDeadlineNotRefreshedAfterWriteFailure(t *testing.T) {
+	const (
+		readDeadline = time.Second
+		threshold    = 400 * time.Millisecond
+	)
+
+	var (
+		mu    sync.Mutex
+		bcRef *blockingWriteConn
+	)
+	failedAt := make(chan time.Time, 1)
+	closedAt := make(chan time.Time, 1)
+
+	_, url, connsCh, stop := startHubBlockingWriteWithConfig(t,
+		wskit.Config{ReadDeadline: readDeadline},
+		wskit.Hooks{
+			OnConnect: func(c *wskit.Conn, _ *http.Request) {
+				var bc *blockingWriteConn
+				for i := 0; i < 2000 && bc == nil; i++ {
+					mu.Lock()
+					bc = bcRef
+					mu.Unlock()
+					if bc == nil {
+						time.Sleep(time.Millisecond)
+					}
+				}
+				if bc == nil {
+					t.Errorf("OnConnect 未拿到被拦截的连接")
+					return
+				}
+				bc.armed.Store(true)
+				if err := c.SendText("probe"); err != nil {
+					t.Errorf("OnConnect 内发送失败：%v", err)
+					return
+				}
+				<-bc.started
+				bc.release <- errors.New("forced write failure")
+				// 等 writePump 完成「置位 sendClosed + 唤醒读侧」，确保 wakeRead 一定发生在
+				// readPump 启动续期之前，否则用例会退化成另一种（安全的）交错顺序
+				for i := 0; i < 2000 && !c.IsSendClosed(); i++ {
+					time.Sleep(time.Millisecond)
+				}
+				time.Sleep(10 * time.Millisecond)
+				failedAt <- time.Now()
+			},
+			OnClose: func(*wskit.Conn) { closedAt <- time.Now() },
+		})
+	defer stop()
+
+	// Accept 时先取出被包装的连接，供 OnConnect 武装写失败
+	go func() {
+		bc := <-connsCh
+		mu.Lock()
+		bcRef = bc
+		mu.Unlock()
+	}()
+
+	ws := dialWS(t, url)
+	defer func() { _ = ws.Close() }()
+
+	var t0 time.Time
+	select {
+	case t0 = <-failedAt:
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待 OnConnect 内写失败超时")
+	}
+
+	select {
+	case t1 := <-closedAt:
+		latency := t1.Sub(t0)
+		t.Logf("写失败 -> OnClose 时延 = %v", latency.Round(time.Millisecond))
+		if latency >= threshold {
+			t.Fatalf("读侧被 readPump 启动续期覆盖：时延 %v >= 阈值 %v（覆盖后需等满 ReadDeadline %v）",
+				latency.Round(time.Millisecond), threshold, readDeadline)
+		}
+	case <-time.After(readDeadline + 3*time.Second):
+		t.Fatal("等待 OnClose 超时：读侧疑似被续期覆盖")
 	}
 }

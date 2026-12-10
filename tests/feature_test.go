@@ -750,6 +750,99 @@ func TestFeatureCustomTabID(t *testing.T) {
 	}
 }
 
+// TestFeatureDefaultTabIDAndNilSetters 校验默认 tabID 解析规则（query 的 tab 优先、请求头 X-Tab-ID 兜底），
+// 以及 SetClientType/SetTabID/SetMultiTab/SetRegistry/SetForwarder 传入 nil 或空值时不覆盖已有配置
+func TestFeatureDefaultTabIDAndNilSetters(t *testing.T) {
+	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
+		OnConnAuthn: testAuth,
+	})
+	defer stop()
+
+	hub.SetClientType(queryClientType)
+	hub.SetClientType(nil) // 应被忽略，仍按 query 解析客户端类型
+	hub.SetTabID(nil)      // 应被忽略，仍使用默认 query/请求头解析
+	hub.SetMultiTab("web", "")
+	hub.SetRegistry(nil)  // 应被忽略，仍使用本地注册表
+	hub.SetForwarder(nil) // 应被忽略，仍使用 noop 转发器
+
+	d := newDialer()
+	dial := func(query, tab string) *websocket.Conn {
+		h := http.Header{}
+		if tab != "" {
+			h.Set("X-Tab-ID", tab)
+		}
+		c, _, err := d.Dial(url+"?"+query, h)
+		if err != nil {
+			t.Fatalf("dial %s (tab=%s): %v", query, tab, err)
+		}
+		return c
+	}
+	c1 := dial("uid=u1&client=web", "h1")
+	c2 := dial("uid=u1&client=web", "h2")
+	c3 := dial("uid=u1&client=web&tab=q1", "h3")
+	defer teardown(stop, []*websocket.Conn{c1, c2, c3})
+
+	waitCond(t, 3*time.Second, func() bool { return hub.Count() == 3 })
+
+	// 客户端类型应来自 query（说明 SetClientType(nil) 未生效）
+	conns := hub.ConnsByUserClient("u1", "web")
+	if len(conns) != 3 {
+		t.Fatalf("ConnsByUserClient = %d, want 3", len(conns))
+	}
+	tabs := make(map[string]bool, 3)
+	for _, c := range conns {
+		if c.ClientType() != "web" {
+			t.Fatalf("ClientType = %q, want web", c.ClientType())
+		}
+		tabs[c.TabID()] = true
+	}
+	// h1/h2 来自请求头兜底；q1 来自 query，且 query 优先于请求头 h3
+	if !tabs["h1"] || !tabs["h2"] || !tabs["q1"] || tabs["h3"] {
+		t.Fatalf("TabID 集合 = %v, want h1/h2/q1", tabs)
+	}
+
+	// SetRegistry(nil) 未被采纳时这里会走远端分支而失败
+	if err := hub.SendUser("u1", wskit.Text("m")); err != nil {
+		t.Fatalf("SendUser: %v", err)
+	}
+	// SetForwarder(nil) 未被采纳时这里会对 nil 转发器调用 Broadcast 而 panic
+	if err := hub.SendAll(wskit.Text("all")); err != nil {
+		t.Fatalf("SendAll: %v", err)
+	}
+	for name, ws := range map[string]*websocket.Conn{"c1": c1, "c2": c2, "c3": c3} {
+		if got := readTextMsg(t, ws); got != "m" {
+			t.Fatalf("%s 首条消息 = %q", name, got)
+		}
+		if got := readTextMsg(t, ws); got != "all" {
+			t.Fatalf("%s 第二条消息 = %q", name, got)
+		}
+	}
+}
+
+// TestFeatureMultiTabSendAllConns 校验多 tab 下 SendUserClient 会把消息投递给同用户同端的全部连接
+func TestFeatureMultiTabSendAllConns(t *testing.T) {
+	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
+		OnConnAuthn: testAuth,
+	})
+	hub.SetClientType(queryClientType)
+	hub.SetMultiTab("web")
+
+	c1 := dialWSQuery(t, url, "uid=u1&client=web&tab=1")
+	c2 := dialWSQuery(t, url, "uid=u1&client=web&tab=2")
+	defer teardown(stop, []*websocket.Conn{c1, c2})
+
+	waitCond(t, 3*time.Second, func() bool { return hub.Count() == 2 })
+
+	if err := hub.SendUserClient("u1", "web", wskit.Text("all-tabs")); err != nil {
+		t.Fatalf("SendUserClient: %v", err)
+	}
+	for name, ws := range map[string]*websocket.Conn{"c1": c1, "c2": c2} {
+		if got := readTextMsg(t, ws); got != "all-tabs" {
+			t.Fatalf("%s = %q", name, got)
+		}
+	}
+}
+
 // TestFeatureSingleConnEviction 校验未开启多 tab 时，同用户同端的新连接会顶替旧连接（关闭码 4000）
 func TestFeatureSingleConnEviction(t *testing.T) {
 	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{

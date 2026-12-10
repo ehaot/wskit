@@ -95,7 +95,13 @@ func (l *blockingListener) Accept() (net.Conn, error) {
 // startHubBlockingWrite 启动一个可控制服务端写结果的 Hub 服务
 func startHubBlockingWrite(t *testing.T, hooks wskit.Hooks) (*wskit.Hub, string, chan *blockingWriteConn, func()) {
 	t.Helper()
-	hub := wskit.New()
+	return startHubBlockingWriteWithConfig(t, wskit.Config{}, hooks)
+}
+
+// startHubBlockingWriteWithConfig 同上，额外允许指定 Hub 配置（如缩短 ReadDeadline）
+func startHubBlockingWriteWithConfig(t *testing.T, cfg wskit.Config, hooks wskit.Hooks) (*wskit.Hub, string, chan *blockingWriteConn, func()) {
+	t.Helper()
+	hub := wskit.NewWithConfig(cfg)
 	hub.SetHooks(hooks)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
