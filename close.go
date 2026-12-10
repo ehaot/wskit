@@ -95,22 +95,9 @@ func (h *Hub) remove(c *Conn) {
 		// 立即拒绝发送并关闭任务队列
 		c.sendClosed.Store(true)
 		close(c.jobs)
+		h.flushClose(c, info.payload)
 
-		select {
-		case c.out <- Message{Type: websocket.CloseMessage, Data: info.payload}:
-		case <-c.writeDone: // 防止写协程已退出时仍向 out 发送消息造成永久阻塞
-		}
-
-		// 等关闭帧真正写出后再释放 socket，避免把关闭帧截断
-		<-c.writeDone
-		_ = c.ws.Close()
-		h.reportAborted(c)
-
-		go func() {
-			c.workers.Wait()
-			h.invoke(c, "OnClose", h.hooks.OnClose)
-			h.wg.Done()
-		}()
+		go h.invokeClose(c)
 	default: // closeForced / closeNatural：绕过 out 直接写关闭帧，丢弃队列中剩余消息
 		c.sendClosed.Store(true)
 		close(c.jobs)
@@ -125,11 +112,7 @@ func (h *Hub) remove(c *Conn) {
 		<-c.writeDone
 		h.reportAborted(c)
 
-		go func() {
-			c.workers.Wait()
-			h.invoke(c, "OnClose", h.hooks.OnClose)
-			h.wg.Done()
-		}()
+		go h.invokeClose(c)
 	}
 }
 
@@ -149,17 +132,7 @@ func (h *Hub) closeGraceful(c *Conn, info *closeInfo) {
 	select {
 	case <-workersDone: // 正常排空，走优雅路径
 		c.sendClosed.Store(true)
-
-		select {
-		case c.out <- Message{Type: websocket.CloseMessage, Data: info.payload}:
-		case <-c.writeDone: // 防止写协程已退出时仍向 out 发送消息造成永久阻塞
-		}
-
-		// 等待 writePump 写出关闭帧后退出
-		<-c.writeDone
-
-		_ = c.ws.Close()
-		h.reportAborted(c)
+		h.flushClose(c, info.payload)
 		h.invoke(c, "OnClose", h.hooks.OnClose)
 		h.wg.Done()
 	case <-timer.C: // 超时，走强制关闭路径
@@ -187,6 +160,65 @@ func (h *Hub) closeGraceful(c *Conn, info *closeInfo) {
 	}
 }
 
+// 把关闭帧投递给写协程，等其真正写出后释放 socket，并上报未写出的消息
+func (h *Hub) flushClose(c *Conn, payload []byte) {
+	select {
+	case c.out <- Message{Type: websocket.CloseMessage, Data: payload}:
+	case <-c.writeDone: // 防止写协程已退出时仍向 out 发送消息造成永久阻塞
+	}
+
+	// 等 writePump 把关闭帧真正写出后再释放 socket，避免把关闭帧截断
+	<-c.writeDone
+	_ = c.ws.Close()
+	h.reportAborted(c)
+}
+
+// 等待本连接 worker 全部退出后回调 OnClose 并释放 Hub 等待计数
+func (h *Hub) invokeClose(c *Conn) {
+	c.workers.Wait()
+	h.invoke(c, "OnClose", h.hooks.OnClose)
+	h.wg.Done()
+}
+
+// 把连接拆除时未写出的出站消息交回业务
+func (h *Hub) reportAborted(c *Conn) {
+	fn := h.hooks.OnSendAborted
+	if fn == nil {
+		return
+	}
+	failed := c.writeFail
+	c.writeFail = nil
+
+	var dropped []Message
+	if n := len(c.out); n > 0 {
+		dropped = make([]Message, 0, n)
+	drain:
+		for {
+			select {
+			case m := <-c.out:
+				if m.isDataFrame() {
+					dropped = append(dropped, m)
+				}
+			default:
+				break drain
+			}
+		}
+	}
+	if failed == nil && len(dropped) == 0 {
+		return
+	}
+	defer h.recoverHook(c, "OnSendAborted")
+
+	var (
+		fm    *Message
+		cause error
+	)
+	if failed != nil {
+		fm, cause = &failed.msg, failed.err
+	}
+	fn(c, fm, dropped, cause)
+}
+
 // Close 以正常关闭码发起优雅关闭
 //
 // 该方法只发起关闭流程，不等待关闭完成；连接彻底关闭以 OnClose 回调为准
@@ -199,7 +231,7 @@ func (c *Conn) CloseWithCode(code int, text string) {
 	c.beginClose(closeGraceful, code, text)
 }
 
-// beginClose 抢占关闭权并进入指定关闭模式
+// 抢占关闭权并进入指定关闭模式
 //
 // 返回 false 表示已有其它路径发起关闭，本次未抢占到关闭权
 func (c *Conn) beginClose(mode closeMode, code int, text string) bool {
@@ -222,46 +254,7 @@ func (c *Conn) beginClose(mode closeMode, code int, text string) bool {
 	if !c.closeState.CompareAndSwap(nil, info) {
 		return false
 	}
-	c.wakeRead()
+	// 让阻塞中的 ReadMessage 立即返回
+	_ = c.ws.SetReadDeadline(time.Now())
 	return true
-}
-
-// 把连接拆除时未写出的出站消息交回业务
-func (h *Hub) reportAborted(c *Conn) {
-	fn := h.hooks.OnSendAborted
-	if fn == nil {
-		return
-	}
-	failed := c.writeFail
-	c.writeFail = nil
-
-	var dropped []Message
-	if n := len(c.out); n > 0 {
-		dropped = make([]Message, 0, n)
-	drain:
-		for {
-			select {
-			case m := <-c.out:
-				// 只上报业务消息，关闭帧等控制帧不计入
-				if m.Type == websocket.TextMessage || m.Type == websocket.BinaryMessage {
-					dropped = append(dropped, m)
-				}
-			default:
-				break drain
-			}
-		}
-	}
-	if failed == nil && len(dropped) == 0 {
-		return
-	}
-	defer h.recoverHook(c, "OnSendAborted")
-
-	var (
-		fm    *Message
-		cause error
-	)
-	if failed != nil {
-		fm, cause = &failed.msg, failed.err
-	}
-	fn(c, fm, dropped, cause)
 }

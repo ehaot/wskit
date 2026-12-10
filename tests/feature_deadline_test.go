@@ -7,7 +7,7 @@ package tests
 // 竞态本质（先检查后设值 TOCTOU）：
 //   1. readPump 在处理控制帧（PING/PONG）时调用 refreshReadDeadline：
 //      先 IsClosing()==false，然后 SetReadDeadline(now + ReadDeadline)；
-//   2. 两次操作之间，另一协程调用 beginClose -> wakeRead -> SetReadDeadline(now)；
+//   2. 两次操作之间，另一协程调用 beginClose，执行 SetReadDeadline(now) 唤醒读侧；
 //   3. refreshReadDeadline 随后把 now 覆盖成 now+ReadDeadline；
 //   4. handler 返回后 ReadMessage 继续阻塞，readPump 无法及时退出，
 //      导致 remove/OnClose/注销/worker 回收最多被延迟一个 ReadDeadline。
@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,7 +37,7 @@ import (
 // deadlineHook 控制服务端 SetReadDeadline 的注入延迟
 //
 // 仅对「未来时间点」的第一次 SetReadDeadline 生效并只生效一次，用来放大竞态窗口；
-// 对 wakeRead 传入的 now 不生效，保证唤醒本身不受干扰。
+// 对唤醒读侧时传入的 now 不生效，保证唤醒本身不受干扰。
 type deadlineHook struct {
 	mu      sync.Mutex
 	armed   bool
@@ -152,7 +153,7 @@ func runCloseWakeupOnce(t *testing.T, injected, readDeadline time.Duration) time
 		t.Fatal("等待服务端进入续期窗口超时")
 	}
 
-	// 在窗口内发起关闭：beginClose -> wakeRead -> SetReadDeadline(now)
+	// 在窗口内发起关闭：beginClose 内执行 SetReadDeadline(now) 唤醒读侧
 	server := hub.Conns()[0]
 	t0 := time.Now()
 	server.Close()
@@ -199,7 +200,7 @@ func TestCloseWakeupOverwrittenByHeartbeat(t *testing.T) {
 // TestReadDeadlineNotRefreshedAfterWriteFailure 验证写侧在 readPump 启动前失败时，读侧不会被续期覆盖
 //
 // 场景：writePump 已启动、readPump 尚未启动（Upgrade 在两者之间同步执行 OnConnect），
-// OnConnect 内推送消息时底层写失败，writePump 置位 sendClosed 并 wakeRead（SetReadDeadline(now)）。
+// OnConnect 内推送消息时底层写失败，writePump 置位 sendClosed 并执行 SetReadDeadline(now) 唤醒读侧。
 // 若 readPump 启动时的 refreshReadDeadline 只判断 IsClosing()，会把立即到期覆盖成 now+ReadDeadline，
 // 读侧要等满一个读超时才能退出，连接、协程与注册表条目被白白滞留。
 //
@@ -242,7 +243,7 @@ func TestReadDeadlineNotRefreshedAfterWriteFailure(t *testing.T) {
 				}
 				<-bc.started
 				bc.release <- errors.New("forced write failure")
-				// 等 writePump 完成「置位 sendClosed + 唤醒读侧」，确保 wakeRead 一定发生在
+				// 等 writePump 完成「置位 sendClosed + 唤醒读侧」，确保 SetReadDeadline(now) 一定发生在
 				// readPump 启动续期之前，否则用例会退化成另一种（安全的）交错顺序
 				for i := 0; i < 2000 && !c.IsSendClosed(); i++ {
 					time.Sleep(time.Millisecond)
@@ -282,5 +283,116 @@ func TestReadDeadlineNotRefreshedAfterWriteFailure(t *testing.T) {
 		}
 	case <-time.After(readDeadline + 3*time.Second):
 		t.Fatal("等待 OnClose 超时：读侧疑似被续期覆盖")
+	}
+}
+
+// TestFailWriteSnapshotOrdering 验证 failWrite 的时序契约
+//
+// 覆盖点：
+//  1. 写失败后 sendClosed 立即置位，不被阻塞的 OnError 回调拖延；
+//  2. OnError 只上报一次，且回调内 IsSendClosed 已为 true；
+//  3. OnClose 一定在 OnError 返回之后执行（拆除流程等待 writePump 退出）。
+//
+// 判定标准：OnError 阻塞 400ms 时，写失败到 IsSendClosed 的观测时延必须小于 200ms；
+// 若采用「先回调再置位」的顺序，该时延会被 OnError 的阻塞时长拖到 400ms 以上。
+func TestFailWriteSnapshotOrdering(t *testing.T) {
+	const (
+		onErrorBlock = 400 * time.Millisecond
+		threshold    = 200 * time.Millisecond
+	)
+
+	var (
+		mu    sync.Mutex
+		bcRef *blockingWriteConn
+	)
+	var (
+		onErrorCalls     atomic.Int32
+		onErrorSawClosed atomic.Bool
+	)
+
+	elapsedCh := make(chan time.Duration, 1)
+	onErrorReturnedAt := make(chan time.Time, 1)
+	closedAt := make(chan time.Time, 1)
+
+	_, url, connsCh, stop := startHubBlockingWriteWithConfig(t,
+		wskit.Config{ReadDeadline: time.Second},
+		wskit.Hooks{
+			OnConnect: func(c *wskit.Conn, _ *http.Request) {
+				var bc *blockingWriteConn
+				for i := 0; i < 2000 && bc == nil; i++ {
+					mu.Lock()
+					bc = bcRef
+					mu.Unlock()
+					if bc == nil {
+						time.Sleep(time.Millisecond)
+					}
+				}
+				if bc == nil {
+					t.Errorf("OnConnect 未拿到被拦截的连接")
+					return
+				}
+				bc.armed.Store(true)
+				if err := c.SendText("probe"); err != nil {
+					t.Errorf("OnConnect 内发送失败：%v", err)
+					return
+				}
+				<-bc.started
+				start := time.Now()
+				bc.release <- errors.New("forced write failure")
+				for i := 0; i < 2000 && !c.IsSendClosed(); i++ {
+					time.Sleep(time.Millisecond)
+				}
+				elapsedCh <- time.Since(start)
+			},
+			OnError: func(c *wskit.Conn, _ error) {
+				onErrorCalls.Add(1)
+				onErrorSawClosed.Store(c.IsSendClosed())
+				time.Sleep(onErrorBlock)
+				onErrorReturnedAt <- time.Now()
+			},
+			OnClose: func(*wskit.Conn) { closedAt <- time.Now() },
+		})
+	defer stop()
+
+	go func() {
+		bc := <-connsCh
+		mu.Lock()
+		bcRef = bc
+		mu.Unlock()
+	}()
+
+	ws := dialWS(t, url)
+	defer func() { _ = ws.Close() }()
+
+	var elapsed time.Duration
+	select {
+	case elapsed = <-elapsedCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待写失败后 sendClosed 置位超时")
+	}
+	if elapsed >= threshold {
+		t.Fatalf("sendClosed 被 OnError 回调拖慢：置位耗时 %v >= %v", elapsed.Round(time.Millisecond), threshold)
+	}
+
+	var errReturned time.Time
+	select {
+	case errReturned = <-onErrorReturnedAt:
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待 OnError 返回超时")
+	}
+	if n := onErrorCalls.Load(); n != 1 {
+		t.Fatalf("OnError 调用次数 = %d，期望 1", n)
+	}
+	if !onErrorSawClosed.Load() {
+		t.Fatal("OnError 回调时 IsSendClosed 仍为 false，应先置位再回调")
+	}
+
+	select {
+	case closed := <-closedAt:
+		if closed.Before(errReturned) {
+			t.Fatalf("OnClose 早于 OnError 返回：OnClose=%v OnError返回=%v", closed, errReturned)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待 OnClose 超时")
 	}
 }

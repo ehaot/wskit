@@ -2,15 +2,13 @@ package wskit
 
 import (
 	"context"
-
-	"github.com/gorilla/websocket"
 )
 
 // Send 把消息放入发送队列
 //
 // 队列满时立即返回 [ErrSendQueueFull]，不阻塞调用方
 func (c *Conn) Send(m Message) error {
-	if m.Type != websocket.TextMessage && m.Type != websocket.BinaryMessage {
+	if !m.isDataFrame() {
 		return ErrInvalidMessageType
 	}
 	if c.sendClosed.Load() {

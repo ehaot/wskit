@@ -134,9 +134,6 @@ func (c *Conn) Meta() ConnMeta {
 	}
 }
 
-// 让阻塞中的 ReadMessage 立即返回
-func (c *Conn) wakeRead() { _ = c.ws.SetReadDeadline(time.Now()) }
-
 // 刷新读超时；关闭流程开始或写侧已失败后改为立即到期，确保读侧尽快退出
 func (c *Conn) refreshReadDeadline() error {
 	// 先按正常超时续期，再检查关闭状态
@@ -146,6 +143,17 @@ func (c *Conn) refreshReadDeadline() error {
 		return c.ws.SetReadDeadline(time.Now())
 	}
 	return err
+}
+
+// 处理写侧失败：关闭发送侧、唤醒读侧并上报错误
+func (c *Conn) failWrite(err error) {
+	report := !c.IsClosing()
+	c.sendClosed.Store(true)
+	// 让阻塞中的 ReadMessage 立即返回
+	_ = c.ws.SetReadDeadline(time.Now())
+	if report {
+		c.hub.reportError(c, err)
+	}
 }
 
 // 循环向连接(客户端)写出消息
@@ -160,14 +168,10 @@ func (c *Conn) writePump() {
 			_ = c.ws.SetWriteDeadline(time.Now().Add(c.hub.cfg.WriteDeadline))
 			if err := c.ws.WriteMessage(m.Type, m.Data); err != nil {
 				// 只记录业务帧，关闭帧写失败不算业务消息
-				if m.Type == websocket.TextMessage || m.Type == websocket.BinaryMessage {
+				if m.isDataFrame() {
 					c.writeFail = &writeFailure{msg: m, err: err}
 				}
-				if !c.IsClosing() {
-					c.hub.reportError(c, err)
-				}
-				c.sendClosed.Store(true)
-				c.wakeRead()
+				c.failWrite(err)
 				return
 			}
 			if m.Type == websocket.CloseMessage {
@@ -201,11 +205,7 @@ func (c *Conn) writePump() {
 
 			// 服务端心跳：续期未驱逐时才探活，避免客户端回 PONG 时撞上刚被关闭的 TCP 连接
 			if err := c.ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(c.hub.cfg.WriteDeadline)); err != nil {
-				if !c.IsClosing() {
-					c.hub.reportError(c, err)
-				}
-				c.sendClosed.Store(true)
-				c.wakeRead()
+				c.failWrite(err)
 				return
 			}
 		case <-c.writeStop: // 通知写侧立即退出

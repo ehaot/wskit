@@ -12,6 +12,11 @@ type Message struct {
 	Data []byte // 原始消息内容
 }
 
+// 判断消息类型是否为业务数据帧(文本帧或二进制帧)
+func (m Message) isDataFrame() bool {
+	return m.Type == websocket.TextMessage || m.Type == websocket.BinaryMessage
+}
+
 // Text 构造一条文本消息
 func Text(s string) Message {
 	return Message{Type: websocket.TextMessage, Data: []byte(s)}
