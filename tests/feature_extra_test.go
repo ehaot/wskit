@@ -592,11 +592,15 @@ func TestFeatureNodeIDLocal(t *testing.T) {
 	if id == "" {
 		t.Fatal("默认节点 ID 为空")
 	}
-	h.SetNodeID("")
+	if err := h.SetNodeID(""); err != nil {
+		t.Fatalf("SetNodeID(\"\"): %v", err)
+	}
 	if h.NodeID() != id {
 		t.Fatalf("空 ID 不应修改节点 ID")
 	}
-	h.SetNodeID("node-local")
+	if err := h.SetNodeID("node-local"); err != nil {
+		t.Fatalf("SetNodeID: %v", err)
+	}
 	if h.NodeID() != "node-local" {
 		t.Fatalf("NodeID = %q", h.NodeID())
 	}

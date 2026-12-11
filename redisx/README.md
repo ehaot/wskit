@@ -48,9 +48,13 @@ func main() {
 
     // 3. 注入 Hub：先设置唯一节点 ID，再注入转发器
     hub := wskit.New()
-    hub.SetNodeID("node-1")
+    if err := hub.SetNodeID("node-1"); err != nil {
+        log.Fatalf("set node id: %v", err)
+    }
     hub.SetRegistry(provider.Registry)
-    hub.SetForwarder(provider.Forwarder) // 调用时立即订阅 node-1 的频道
+    if err := hub.SetForwarder(provider.Forwarder); err != nil { // 调用时立即订阅 node-1 的频道
+        log.Fatalf("set forwarder: %v", err)
+    }
 
     http.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
         if err := hub.Upgrade(w, r); err != nil {
@@ -184,7 +188,7 @@ Hub 在 `Hub.Close` 中等待所有连接拆除完成后才调用 `Forwarder.Clo
 - 每个节点必须设置唯一且稳定的 `SetNodeID`，否则跨节点寻址与续期归属判断都会失效
 - 先调用 `SetNodeID` 再调用 `SetForwarder`：订阅会直接使用最终节点 ID，只需一次订阅；
   反过来则需要先订阅新频道再退订旧频道
-- 已有连接存活时修改 `SetNodeID` 不生效，Hub 会记录错误日志
+- 已有连接存活时修改 `SetNodeID` 会返回错误，节点 ID 保持不变
 - Redis 客户端由业务方创建、配置和关闭，库不接管连接池、超时、重试等参数
 - `ConnTTL` 必须大于 `PingPeriod`，建议至少保留 2–3 个心跳周期的余量
 - 多个业务共用同一个 Redis 时必须使用不同的 `WithKeyPrefix`

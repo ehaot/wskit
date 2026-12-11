@@ -21,10 +21,14 @@ func startClusterHubWith(t *testing.T, cfg wskit.Config, nodeID string, reg wski
 	fwd wskit.IForwarder, hooks wskit.Hooks) (*wskit.Hub, string, func()) {
 	t.Helper()
 	hub := wskit.NewWithConfig(cfg)
-	hub.SetNodeID(nodeID)
+	if err := hub.SetNodeID(nodeID); err != nil {
+		t.Fatalf("SetNodeID(%q): %v", nodeID, err)
+	}
 	hub.SetHooks(hooks)
 	hub.SetRegistry(reg)
-	hub.SetForwarder(fwd)
+	if err := hub.SetForwarder(fwd); err != nil {
+		t.Fatalf("SetForwarder: %v", err)
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = hub.Upgrade(w, r)
 	}))
@@ -272,7 +276,9 @@ func TestFeatureClusterNodeID(t *testing.T) {
 	}
 
 	// 无连接时可切换，并会重新订阅转发器
-	hub.SetNodeID("n2")
+	if err := hub.SetNodeID("n2"); err != nil {
+		t.Fatalf("SetNodeID(n2): %v", err)
+	}
 	if got := hub.NodeID(); got != "n2" {
 		t.Fatalf("切换后 NodeID = %q, want n2", got)
 	}
@@ -285,7 +291,9 @@ func TestFeatureClusterNodeID(t *testing.T) {
 	})
 
 	// 有活连接时切换无效
-	hub.SetNodeID("n3")
+	if err := hub.SetNodeID("n3"); err == nil {
+		t.Fatal("有连接时 SetNodeID 应返回错误")
+	}
 	if got := hub.NodeID(); got != "n2" {
 		t.Fatalf("有连接时 NodeID 被改为 %q", got)
 	}

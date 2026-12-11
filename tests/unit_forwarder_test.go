@@ -268,9 +268,13 @@ func TestUnitForwardRemoteSend(t *testing.T) {
 
 	ff := &fakeForwarder{}
 	hub := wskit.NewWithConfig(wskit.Config{ReadDeadline: time.Second})
-	hub.SetNodeID("self")
+	if err := hub.SetNodeID("self"); err != nil {
+		t.Fatalf("SetNodeID: %v", err)
+	}
 	hub.SetRegistry(freg)
-	hub.SetForwarder(ff)
+	if err := hub.SetForwarder(ff); err != nil {
+		t.Fatalf("SetForwarder: %v", err)
+	}
 	defer func() { _ = hub.Close(context.Background()) }()
 
 	if err := hub.SendConn("remote-1", wskit.Text("hi")); err != nil {
@@ -488,9 +492,13 @@ func TestUnitForwardBatchSize(t *testing.T) {
 
 	ff := &fakeForwarder{}
 	hub := wskit.NewWithConfig(wskit.Config{ReadDeadline: time.Second})
-	hub.SetNodeID("self")
+	if err := hub.SetNodeID("self"); err != nil {
+		t.Fatalf("SetNodeID: %v", err)
+	}
 	hub.SetRegistry(freg)
-	hub.SetForwarder(ff)
+	if err := hub.SetForwarder(ff); err != nil {
+		t.Fatalf("SetForwarder: %v", err)
+	}
 	defer func() { _ = hub.Close(context.Background()) }()
 
 	if err := hub.SendMultiConn(ids, wskit.Text("m")); err != nil {
@@ -522,15 +530,22 @@ func TestUnitForwardBatchSize(t *testing.T) {
 func TestUnitSetNodeIDResubscribe(t *testing.T) {
 	ff := &fakeForwarder{}
 	hub := wskit.NewWithConfig(wskit.Config{ReadDeadline: time.Second})
-	hub.SetNodeID("n1")
-	hub.SetForwarder(ff)
+	if err := hub.SetNodeID("n1"); err != nil {
+		t.Fatalf("SetNodeID(n1): %v", err)
+	}
+	if err := hub.SetForwarder(ff); err != nil {
+		t.Fatalf("SetForwarder: %v", err)
+	}
 	if got := ff.snapshotSubscribes(); len(got) != 1 || got[0] != "n1" {
 		t.Fatalf("初次订阅 = %v", got)
 	}
 
-	// 订阅新节点失败：保留旧 nodeID
-	ff.setSubscribeErr(errors.New("subscribe failed"))
-	hub.SetNodeID("n2")
+	// 订阅新节点失败：返回错误并保留旧 nodeID
+	subErr := errors.New("subscribe failed")
+	ff.setSubscribeErr(subErr)
+	if err := hub.SetNodeID("n2"); !errors.Is(err, subErr) {
+		t.Fatalf("订阅失败 err = %v, want %v", err, subErr)
+	}
 	if got := hub.NodeID(); got != "n1" {
 		t.Fatalf("订阅失败后 NodeID = %q, want n1", got)
 	}
@@ -540,7 +555,9 @@ func TestUnitSetNodeIDResubscribe(t *testing.T) {
 
 	// 恢复正常：订阅新节点后退订旧节点
 	ff.setSubscribeErr(nil)
-	hub.SetNodeID("n3")
+	if err := hub.SetNodeID("n3"); err != nil {
+		t.Fatalf("SetNodeID(n3): %v", err)
+	}
 	if got := hub.NodeID(); got != "n3" {
 		t.Fatalf("NodeID = %q, want n3", got)
 	}
@@ -552,11 +569,15 @@ func TestUnitSetNodeIDResubscribe(t *testing.T) {
 	}
 	_ = hub.Close(context.Background())
 
-	// SetForwarder 首次订阅失败：forwarderSubscribed 保持 false，SetNodeID 直接生效
+	// SetForwarder 首次订阅失败：返回错误，forwarderSubscribed 保持 false，SetNodeID 直接生效
 	ff2 := &fakeForwarder{subscribeErr: errors.New("boom")}
 	hub2 := wskit.NewWithConfig(wskit.Config{ReadDeadline: time.Second})
-	hub2.SetForwarder(ff2)
-	hub2.SetNodeID("direct")
+	if err := hub2.SetForwarder(ff2); err == nil {
+		t.Fatal("SetForwarder 订阅失败应返回错误")
+	}
+	if err := hub2.SetNodeID("direct"); err != nil {
+		t.Fatalf("SetNodeID: %v", err)
+	}
 	if got := hub2.NodeID(); got != "direct" {
 		t.Fatalf("订阅失败后 SetNodeID = %q, want direct", got)
 	}

@@ -3,6 +3,7 @@ package wskit
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"time"
@@ -145,10 +146,10 @@ type Hooks struct {
 	// 把未写出的消息交给业务侧处理，避免消息丢失，回调在连接拆除流程中同步执行，必须快速返回
 	//
 	// 回调参数：
-	//   - failed 触发写失败的消息，非写错误时为 nil
-	//   - dropped 发送队列中从未被写协程取走的消息
-	//   - cause 触发失败的写错误，非写错误关闭时为 nil
-	OnSendAborted func(c *Conn, failed *Message, dropped []Message, cause error)
+	//   - *Message: 触发写失败的消息，非写错误时为 nil
+	//   - []Message: 发送队列中从未被写协程取走的消息
+	//   - error: 触发失败的写错误，非写错误关闭时为 nil
+	OnSendAborted func(*Conn, *Message, []Message, error)
 }
 
 // SetLogger 注入日志器
@@ -229,32 +230,30 @@ func (h *Hub) SetMultiTab(clientTypes ...string) {
 	h.cfg.multiTabTypes = m
 }
 
-// SetNodeID 设置集群节点 ID
+// SetNodeID 设置集群节点 ID，必须在建立任何连接之前调用
 //
 // 集群模式下必须提供唯一的节点 ID，用于区分不同服务器，未设置时使用自动生成的随机 ID
-func (h *Hub) SetNodeID(id string) {
+func (h *Hub) SetNodeID(id string) error {
 	if id == "" || id == h.nodeID {
-		return
+		return nil
 	}
 	if n := h.pool.size(); n > 0 {
-		h.logger().Error("wskit: SetNodeID with live connections has no effect", "current", h.nodeID, "requested", id, "connections", n)
-		return
+		return &opError{op: "set node id failed", err: fmt.Errorf("node id locked by %d live connections", n)}
 	}
 	if !h.forwarderSubscribed {
 		h.nodeID = id
-		return
+		return nil
 	}
-
 	old := h.nodeID
 	ctx := context.Background()
 	if err := h.forwarder.Subscribe(ctx, id, h.handleForwarded); err != nil {
-		h.logger().Warn("wskit: forwarder resubscribe failed, keep old nodeID", "old", old, "new", id, "err", err)
-		return
+		return &opError{op: "forwarder resubscribe failed, nodeID stays " + old, err: err}
 	}
 	if err := h.forwarder.Unsubscribe(ctx, old); err != nil {
 		h.logger().Warn("wskit: forwarder unsubscribe failed, old channel may still deliver", "nodeID", old, "err", err)
 	}
 	h.nodeID = id
+	return nil
 }
 
 // SetRegistry 注入连接注册表
@@ -270,18 +269,17 @@ func (h *Hub) SetRegistry(r IConnRegistry) {
 //
 // 单机模式下无需调用；集群模式下注入基于 Redis Pub/Sub / NATS 等的实现，用于跨节点转发消息
 //
-// 建议先调用 [Hub.SetNodeID] 再调用本方法：订阅会直接使用最终 nodeID，只需一次 Subscribe；
-// 反之 SetNodeID 需额外迁移订阅(先订阅新频道、再退订旧频道)
-func (h *Hub) SetForwarder(f IForwarder) {
+// 建议先调用 [Hub.SetNodeID] 再调用本方法：订阅会直接使用最终 nodeID；反之 SetNodeID 需额外迁移订阅(先订阅新频道、再退订旧频道)
+func (h *Hub) SetForwarder(f IForwarder) error {
 	if f == nil {
-		return
+		return nil
 	}
 	h.forwarder = f
 	if err := f.Subscribe(context.Background(), h.nodeID, h.handleForwarded); err != nil {
-		h.reportError(nil, err, "forwarder subscribe failed")
-		return
+		return &opError{op: "forwarder subscribe failed", err: err}
 	}
 	h.forwarderSubscribed = true
+	return nil
 }
 
 // 默认的标签页 tabID 解析方法

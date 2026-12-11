@@ -74,10 +74,14 @@ func cleanupRedisPrefix(cli redis.UniversalClient, prefix string) {
 func startClusterHub(tb testing.TB, nodeID string, reg wskit.IConnRegistry, fwd wskit.IForwarder, hooks wskit.Hooks) (*wskit.Hub, string, func()) {
 	tb.Helper()
 	hub := wskit.NewWithConfig(wskit.Config{HandlerQueueSize: bigQueue})
-	hub.SetNodeID(nodeID)
+	if err := hub.SetNodeID(nodeID); err != nil {
+		tb.Fatalf("SetNodeID(%q): %v", nodeID, err)
+	}
 	hub.SetHooks(hooks)
 	hub.SetRegistry(reg)
-	hub.SetForwarder(fwd)
+	if err := hub.SetForwarder(fwd); err != nil {
+		tb.Fatalf("SetForwarder: %v", err)
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = hub.Upgrade(w, r)
 	}))

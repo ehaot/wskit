@@ -2,6 +2,7 @@ package redisx
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/ehaot/wskit"
@@ -43,7 +44,7 @@ func (f *RedisForwarder) Subscribe(ctx context.Context, nodeID string, handler f
 	f.mu.Lock()
 	if f.closed {
 		f.mu.Unlock()
-		return nil
+		return errors.New("forwarder is closed")
 	}
 
 	if f.pubsub != nil {

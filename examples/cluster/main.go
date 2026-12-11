@@ -95,9 +95,15 @@ func main() {
 	})
 
 	// 3. 注入集群能力：先设置唯一节点 ID，再注册注册表与转发器
-	hub.SetNodeID(*nodeID)
+	if err := hub.SetNodeID(*nodeID); err != nil {
+		slog.Error("设置节点 ID 失败", "nodeID", *nodeID, "err", err)
+		os.Exit(1)
+	}
 	hub.SetRegistry(provider.Registry)
-	hub.SetForwarder(provider.Forwarder) // 内部会订阅本节点的转发频道
+	if err := hub.SetForwarder(provider.Forwarder); err != nil { // 内部会订阅本节点的转发频道
+		slog.Error("订阅转发器失败", "nodeID", *nodeID, "err", err)
+		os.Exit(1)
+	}
 
 	hub.SetHooks(wskit.Hooks{
 		OnConnAuthn: func(r *http.Request) (string, error) {

@@ -165,9 +165,13 @@ p := redisx.NewProvider(client, redisx.WithKeyPrefix("myapp"))
 
 hub := wskit.New()
 // 先设置唯一的节点 ID，再注入转发器（SetForwarder 会立即按当前 nodeID 订阅）
-hub.SetNodeID("node-1")
+if err := hub.SetNodeID("node-1"); err != nil {
+	log.Fatalf("set node id: %v", err)
+}
 hub.SetRegistry(p.Registry)
-hub.SetForwarder(p.Forwarder)
+if err := hub.SetForwarder(p.Forwarder); err != nil {
+	log.Fatalf("set forwarder: %v", err)
+}
 ```
 
 自行实现时只需满足接口：
@@ -194,7 +198,7 @@ type IForwarder interface {
 集群行为：
 
 - 连接建立时调用 `Register`，若槽位已被其它节点上的连接占用，则向该节点发送 kick
-- `SetForwarder` 会立即订阅当前节点频道；`SetNodeID` 在有连接存活时不会生效
+- `SetForwarder` 会立即订阅当前节点频道，订阅失败时返回错误；已有连接存活时 `SetNodeID` 返回错误且节点 ID 不变
 - 每个 `PingPeriod` 调用一次 `Renew`：`err != nil` 视为通信失败不驱逐；`ok` 表示续期成功；
   `!ok` 表示已被顶替或记录过期，连续达到 `Config.RenewMismatchEvictAfter` 次后关闭连接
 - 发送时先查本机连接池，未命中再查注册表定位节点，再通过转发器转发
@@ -316,9 +320,9 @@ hub := wskit.NewWithConfig(wskit.Config{
 | `SetClientType(fn)` | 不区分（恒为空） | 解析客户端类型 |
 | `SetTabID(fn)` | query `tab` → 头 `X-Tab-ID` | 解析标签页 ID，仅对开启多 Tab 的类型生效 |
 | `SetMultiTab(clientTypes...)` | 关闭 | 允许并存的客户端类型 |
-| `SetNodeID(id)` | 随机 ID | 集群节点 ID，有存活连接时不生效 |
+| `SetNodeID(id) error` | 随机 ID | 集群节点 ID，有存活连接时返回错误 |
 | `SetRegistry(IConnRegistry)` | 本地注册表 | 集群连接注册表 |
-| `SetForwarder(IForwarder)` | 空转发器 | 集群消息转发器，调用时立即订阅当前 nodeID |
+| `SetForwarder(IForwarder) error` | 空转发器 | 集群消息转发器，调用时立即订阅当前 nodeID |
 
 所有 `SetXxx` 必须在开始并发调用 `Upgrade` 之前完成，Hub 不为这些字段加锁。
 
