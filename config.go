@@ -133,7 +133,11 @@ type Hooks struct {
 	// 若为 nil，未命中路由的消息会被直接静默丢弃
 	OnUnrouted func(*Conn, string, json.RawMessage)
 
-	// OnError 在读写过程中发生错误时回调
+	// OnError 在发生错误时回调，c 可能为 nil
+	//
+	// 触发场景：读写错误、panic、集群异常、慢消费者错误
+	//
+	// 未设置时框架在库内以 Error 级别打印这些错误；设置后只回调业务侧，不再重复打印
 	OnError func(*Conn, error)
 
 	// OnSendAborted 在消息写出失败、连接拆除时回调
@@ -274,7 +278,7 @@ func (h *Hub) SetForwarder(f IForwarder) {
 	}
 	h.forwarder = f
 	if err := f.Subscribe(context.Background(), h.nodeID, h.handleForwarded); err != nil {
-		h.logger().Error("wskit: forwarder subscribe failed", "nodeID", h.nodeID, "err", err)
+		h.reportError(nil, err, "forwarder subscribe failed")
 		return
 	}
 	h.forwarderSubscribed = true

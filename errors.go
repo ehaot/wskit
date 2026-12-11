@@ -8,15 +8,17 @@ import (
 
 var (
 	// ErrClosed 表示 Hub 已关闭，不再接受新连接
-	ErrClosed = errors.New("wskit: hub is closed")
+	ErrClosed = errors.New("hub is closed")
 	// ErrConnClosed 表示目标连接已关闭
-	ErrConnClosed = errors.New("wskit: connection is closed")
+	ErrConnClosed = errors.New("connection is closed")
 	// ErrSendQueueFull 表示连接的发送队列已满，消息被丢弃
-	ErrSendQueueFull = errors.New("wskit: send queue is full")
+	ErrSendQueueFull = errors.New("send queue is full")
 	// ErrInvalidMessageType 表示消息类型不是文本帧或二进制帧
-	ErrInvalidMessageType = errors.New("wskit: invalid message type")
+	ErrInvalidMessageType = errors.New("invalid message type")
 	// ErrConnNotFound 表示连接不存在或已不在连接池中
-	ErrConnNotFound = errors.New("wskit: connection not found")
+	ErrConnNotFound = errors.New("connection not found")
+	// ErrSlowConsumer 表示连接待处理消息积压超过上限，被服务端作为慢消费者主动关闭
+	ErrSlowConsumer = errors.New("slow consumer")
 )
 
 const (
@@ -103,3 +105,12 @@ func (s *errSummary) add(err error) {
 		}
 	}
 }
+
+// opError 为底层错误附加固定操作前缀
+type opError struct {
+	op  string
+	err error
+}
+
+func (e *opError) Error() string { return "wskit: " + e.op + ": " + e.err.Error() }
+func (e *opError) Unwrap() error { return e.err }

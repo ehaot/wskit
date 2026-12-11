@@ -348,6 +348,71 @@ func TestFeatureOnErrorUnexpectedClose(t *testing.T) {
 	}
 }
 
+// TestFeatureOnErrorReadLimit 校验消息超过 ReadLimit 时会触发 OnError 并上报 ErrReadLimit
+//
+// gorilla 在读超限时返回的是普通 error 而非 *CloseError，若只按异常关闭帧过滤会被静默丢弃
+func TestFeatureOnErrorReadLimit(t *testing.T) {
+	errCh := make(chan error, 1)
+	_, url, stop := startHub(t, wskit.Config{ReadLimit: 16, ReadDeadline: 10 * time.Second}, wskit.Hooks{
+		OnError: func(_ *wskit.Conn, err error) {
+			select {
+			case errCh <- err:
+			default:
+			}
+		},
+	})
+	ws := dialWS(t, url)
+	defer teardown(stop, []*websocket.Conn{ws})
+
+	// 发送超过 16 字节上限的消息，服务端应关闭连接并上报读超限
+	if err := ws.WriteMessage(websocket.TextMessage, []byte(strings.Repeat("x", 64))); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, websocket.ErrReadLimit) {
+			t.Fatalf("OnError = %v, want ErrReadLimit", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("读超限未触发 OnError")
+	}
+}
+
+// TestFeatureOnErrorHandlerPanic 校验路由 handler 中的 panic 会被兜住并通过 OnError 上报
+func TestFeatureOnErrorHandlerPanic(t *testing.T) {
+	errCh := make(chan error, 1)
+	hub, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
+		OnError: func(_ *wskit.Conn, err error) {
+			select {
+			case errCh <- err:
+			default:
+			}
+		},
+	})
+	hub.Handle("/boom", func(*wskit.Context) { panic("handler-boom") })
+
+	ws := dialWS(t, url)
+	defer teardown(stop, []*websocket.Conn{ws})
+
+	body, _ := json.Marshal(map[string]any{"route": "/boom", "data": nil})
+	if err := ws.WriteMessage(websocket.TextMessage, body); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	select {
+	case err := <-errCh:
+		if !strings.Contains(err.Error(), "panic in handler") || !strings.Contains(err.Error(), "handler-boom") {
+			t.Fatalf("OnError = %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("handler panic 未触发 OnError")
+	}
+
+	// panic 只影响当前消息，连接仍应存活
+	waitCond(t, 3*time.Second, func() bool { return hub.Count() == 1 })
+}
+
 // recordingLogger 用于验证 SetLogger 生效
 type recordingLogger struct {
 	mu      sync.Mutex

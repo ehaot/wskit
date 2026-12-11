@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"net/http"
-	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -146,13 +145,13 @@ func (c *Conn) refreshReadDeadline() error {
 }
 
 // 处理写侧失败：关闭发送侧、唤醒读侧并上报错误
-func (c *Conn) failWrite(err error) {
+func (c *Conn) failWrite(op string, err error) {
 	report := !c.IsClosing()
 	c.sendClosed.Store(true)
 	// 让阻塞中的 ReadMessage 立即返回
 	_ = c.ws.SetReadDeadline(time.Now())
 	if report {
-		c.hub.reportError(c, err)
+		c.hub.reportError(c, err, op)
 	}
 }
 
@@ -170,8 +169,10 @@ func (c *Conn) writePump() {
 				// 只记录业务帧，关闭帧写失败不算业务消息
 				if m.isDataFrame() {
 					c.writeFail = &writeFailure{msg: m, err: err}
+					c.failWrite("write message failed", err)
+				} else {
+					c.failWrite("write close frame failed", err)
 				}
-				c.failWrite(err)
 				return
 			}
 			if m.Type == websocket.CloseMessage {
@@ -205,7 +206,7 @@ func (c *Conn) writePump() {
 
 			// 服务端心跳：续期未驱逐时才探活，避免客户端回 PONG 时撞上刚被关闭的 TCP 连接
 			if err := c.ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(c.hub.cfg.WriteDeadline)); err != nil {
-				c.failWrite(err)
+				c.failWrite("write ping failed", err)
 				return
 			}
 		case <-c.writeStop: // 通知写侧立即退出
@@ -243,7 +244,8 @@ func (c *Conn) readPump() {
 		}
 		msgType, data, err := c.ws.ReadMessage()
 		if err != nil {
-			if !c.IsClosing() && websocket.IsUnexpectedCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+			// 正常关闭（1000/1001）不算错误；连接已开始关闭或写侧已失败时，写侧已上报过，不再重复上报
+			if !c.IsClosing() && !c.IsSendClosed() && !websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
 				c.hub.reportError(c, err)
 			}
 			return
@@ -267,7 +269,10 @@ func (c *Conn) enqueue(j job) bool {
 	// 先按字节预留额度，再尝试入队，超限则回滚
 	if limit > 0 && c.queuedBytes.Add(size) > limit {
 		c.queuedBytes.Add(-size)
-		c.dropSlow(size, "byte-limit")
+		// 按慢消费者关闭连接并上报报错
+		if c.beginClose(closeForced, CloseCodeSlowConsumer, "byte-limit") {
+			c.hub.reportError(c, ErrSlowConsumer, "byte-limit close slow connection")
+		}
 		return false
 	}
 
@@ -276,20 +281,11 @@ func (c *Conn) enqueue(j job) bool {
 		return true
 	default:
 		c.queuedBytes.Add(-size)
-		c.dropSlow(size, "queue-full")
+		if c.beginClose(closeForced, CloseCodeSlowConsumer, "queue-full") {
+			c.hub.reportError(c, ErrSlowConsumer, "queue-full close slow connection")
+		}
 		return false
 	}
-}
-
-// 按慢消费者关闭连接
-func (c *Conn) dropSlow(size int64, reason string) {
-	// 只有抢到关闭权才记录日志，避免关闭流程中队列满产生重复告警
-	if !c.beginClose(closeForced, CloseCodeSlowConsumer, "handler queue overflow") {
-		return
-	}
-	c.hub.logger().Warn("wskit: handler queue overflow, close slow connection",
-		"connID", c.connID, "userID", c.userID, "clientType", c.clientType,
-		"reason", reason, "messageSize", size, "queueSize", c.hub.cfg.HandlerQueueSize, "queueBytes", c.hub.cfg.HandlerQueueBytes)
 }
 
 // 消费 job 队列中的消息
@@ -307,12 +303,7 @@ func (c *Conn) runWorker() {
 
 // 分发消息
 func (c *Conn) dispatch(j job) {
-	defer func() {
-		if r := recover(); r != nil {
-			c.hub.logger().Error("wskit: panic in handler",
-				"connID", c.connID, "userID", c.userID, "clientType", c.clientType, "panic", r, "stack", string(debug.Stack()))
-		}
-	}()
+	defer c.hub.recoverHook(c, "handler")
 
 	// 二进制帧，原样交给业务回调
 	if j.msgType != websocket.TextMessage {

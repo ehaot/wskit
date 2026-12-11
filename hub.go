@@ -131,17 +131,20 @@ func (h *Hub) Upgrade(w http.ResponseWriter, r *http.Request) error {
 
 	// 注册到集群连接注册表，获取被顶替的旧连接
 	if evictedMeta, err := h.registry.Register(context.Background(), c.Meta()); err != nil {
-		h.logger().Error("wskit: registry register failed", "err", err, "connID", c.connID)
+		h.reportError(c, err, "registry register failed")
 	} else if evictedMeta != nil && evictedMeta.NodeID != h.nodeID && evictedMeta.ConnID != c.connID {
 		// 旧连接在另一台机器上，转发 kick 让对方关闭它
 		h.logger().Info("wskit: kick remote zombie connection",
 			"oldConnID", evictedMeta.ConnID, "oldNodeID", evictedMeta.NodeID, "newConnID", c.connID, "userID", userID, "clientType", clientType)
 
-		_ = h.forwarder.Publish(context.Background(), evictedMeta.NodeID, encodeForward(forwardedPayload{
+		err = h.forwarder.Publish(context.Background(), evictedMeta.NodeID, encodeForward(forwardedPayload{
 			Kind:   fwdKindKick,
 			ConnID: evictedMeta.ConnID,
 			Reason: "replaced by a newer connection",
 		}))
+		if err != nil {
+			h.reportError(c, err, "kick conn on remote node failed")
+		}
 	}
 
 	go c.writePump()
@@ -235,20 +238,43 @@ func (h *Hub) invokeConnect(c *Conn, r *http.Request) {
 	fn(c, r)
 }
 
-// 兜住回调 panic，记录日志并通过 OnError 上报
-func (h *Hub) recoverHook(c *Conn, name string) {
+func (h *Hub) reportError(c *Conn, err error, op ...string) {
+	if err == nil {
+		return
+	}
+	fn := h.hooks.OnError
+	if fn == nil { // 未配置 OnError 时自行构造日志打印函数
+		fn = func(c *Conn, err error) {
+			if c == nil {
+				h.logger().Error(err.Error(), "nodeID", h.nodeID)
+				return
+			}
+			h.logger().Error(err.Error(), "connID", c.connID, "userID", c.userID, "slot", c.slot)
+		}
+	}
+	if len(op) > 0 && op[0] != "" {
+		err = &opError{op: op[0], err: err}
+	}
+	defer h.recoverHook(c, "OnError", false)
+	fn(c, err)
+}
+
+// 兜住 panic 异常，附带堆栈通过 OnError 上报
+//
+// report 默认为 true；显式传 false 时只记录日志、不再上报
+func (h *Hub) recoverHook(c *Conn, name string, report ...bool) {
 	r := recover()
 	if r == nil {
 		return
 	}
-	h.logger().Error("wskit: panic in callback",
-		"callback", name, "connID", c.connID, "userID", c.userID, "panic", r, "stack", string(debug.Stack()))
-
-	h.reportError(c, fmt.Errorf("wskit: panic in %s: %v", name, r))
-}
-
-func (h *Hub) reportError(c *Conn, err error) {
-	if err != nil && h.hooks.OnError != nil {
-		h.hooks.OnError(c, err)
+	stack := string(debug.Stack())
+	if len(report) == 0 || report[0] {
+		h.reportError(c, fmt.Errorf("%v\n%s", r, stack), "panic in "+name)
+		return
 	}
+	if c == nil {
+		h.logger().Error("wskit: panic in "+name, "panic", r, "stack", stack)
+		return
+	}
+	h.logger().Error("wskit: panic in "+name, "connID", c.connID, "userID", c.userID, "panic", r, "stack", stack)
 }

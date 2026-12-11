@@ -380,7 +380,7 @@ hub := wskit.NewWithConfig(wskit.Config{
 | `OnMessage(*Conn, []byte)` | 收到原始文本帧 |
 | `OnBinaryMessage(*Conn, []byte)` | 收到二进制帧 |
 | `OnUnrouted(*Conn, string, json.RawMessage)` | 带 route 但路由未命中 |
-| `OnError(*Conn, error)` | 读写或回调执行过程中发生错误 |
+| `OnError(*Conn, error)` | 错误上报入口：读写错误、handler / 回调 panic、集群注册/注销/转发失败、慢消费者断开；Hub 级错误时 Conn 为 nil |
 | `OnSendAborted(*Conn, *Message, []Message, error)` | 连接拆除时仍有未写出的出站消息；失败消息可能已部分写出，队列消息确定未写出 |
 
 `OnConnect` 中如需使用握手请求信息（Header、Cookie、URL 参数），应当场取出并通过
@@ -401,6 +401,8 @@ type ILogger interface {
 ```
 
 不注入时使用 `slog.Default()`。库内没有包级全局变量，日志器挂在 Hub 上。
+
+错误类事件统一走 `OnError` 上报：设置了 `OnError` 时框架只回调、不再打印，避免业务侧与框架重复输出；未设置时框架自行以 Error 级别写入日志，不会静默丢弃。
 
 ## gin 集成
 

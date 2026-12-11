@@ -85,7 +85,7 @@ func (h *Hub) remove(c *Conn) {
 	h.pool.remove(c)
 	// 从集群注册表注销
 	if err := h.registry.Unregister(context.Background(), c.connID); err != nil {
-		h.logger().Warn("wskit: registry unregister failed", "err", err, "connID", c.connID)
+		h.reportError(c, err, "registry unregister failed")
 	}
 
 	switch info.mode {
