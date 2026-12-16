@@ -57,7 +57,7 @@ func (f *RedisForwarder) Subscribe(ctx context.Context, nodeID string, handler f
 	f.subscribedNodeID = nodeID
 	f.mu.Unlock()
 
-	go func() { // 独立 goroutine 消费消息
+	go func() { // 新开协程消费消息
 		for msg := range sub.Channel() {
 			handler([]byte(msg.Payload))
 		}

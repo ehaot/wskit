@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"reflect"
 	"time"
 )
 
@@ -14,10 +13,10 @@ import (
 // 取值约定：
 //   - n > 0   使用该值
 //   - n == 0  使用默认值(零值即「未设置」)
-//   - n == -1 禁用该特性，仅 [HandlerQueueBytes] 支持；其余字段负值同样回退默认值
+//   - n == -1 禁用该特性
 type Config struct {
 	ReadLimit          int64         // 单条消息字节上限，默认 512 KiB，超限则关闭连接
-	PingPeriod         time.Duration // 服务端主动发送 PING 的周期，默认 30s，必须小于 readDeadline
+	PingPeriod         time.Duration // 服务端主动发送 PING 的周期，默认 30s，必须小于 ReadDeadline
 	ReadDeadline       time.Duration // 单次读超时/网络断开检测，默认 60s，此时间内未收到任何帧则关闭连接
 	WriteDeadline      time.Duration // 单次写操作的超时时间，默认 10s
 	CloseTimeout       time.Duration // 优雅关闭时等待 jobs 队列排空的最长时间，默认 10s，超时后降级为强制关闭
@@ -35,17 +34,22 @@ type Config struct {
 // setting 是 Config 解析后的内部形态
 type setting struct {
 	Config
-	multiTabTypes map[string]struct{} // 允许多标签页多连接的客户端集合
+
+	// 允许多标签页多连接的客户端集合
+	multiTabTypes map[string]struct{}
 }
 
 // 判断某客户端是否开启多标签页多连接
 func (c *setting) enabledMultiTab(clientType string) bool {
+	if clientType == "" || c.multiTabTypes == nil {
+		return false
+	}
 	_, ok := c.multiTabTypes[clientType]
 	return ok
 }
 
 // 把对外 [Config] 解析为内部 setting
-func resolve(c Config) setting {
+func (c Config) resolve() setting {
 	s := defaultSetting()
 
 	if c.ReadLimit > 0 {
@@ -91,29 +95,28 @@ func resolve(c Config) setting {
 func defaultSetting() setting {
 	return setting{
 		Config: Config{
-			ReadLimit:        512 * 1024,
-			ReadDeadline:     60 * time.Second,
-			PingPeriod:       30 * time.Second,
-			WriteDeadline:    10 * time.Second,
-			CloseTimeout:     10 * time.Second,
-			SendQueueSize:    256,
-			HandlerQueueSize: 64,
-			// 条数上限挡住「大量小消息」，字节上限挡住「少量大消息」，避免大帧在队列里堆积撑爆内存
-			HandlerQueueBytes:       4 << 20,
+			ReadLimit:               512 * 1024,
+			ReadDeadline:            60 * time.Second,
+			PingPeriod:              30 * time.Second,
+			WriteDeadline:           10 * time.Second,
+			CloseTimeout:            10 * time.Second,
+			SendQueueSize:           256,
+			HandlerQueueSize:        64,      // 条数上限挡住「大量小消息」
+			HandlerQueueBytes:       4 << 20, // 字节上限挡住「少量大消息」，避免大帧在队列里堆积撑爆内存
 			HandlerConcurrency:      2,
 			RenewMismatchEvictAfter: 4,
 		},
 	}
 }
 
-// Hooks WebSocket 事件回调，任何字段都可以为 nil（表示不关心该事件）
+// Hooks WebSocket 事件回调，任何字段都可以为 nil
 type Hooks struct {
 	// OnConnAuthn 连接前认证事件，返回错误时会以 401 拒绝握手
 	OnConnAuthn func(*http.Request) (userID string, err error)
 
 	// OnConnect 在连接建立后、开始读取消息前回调
 	//
-	// 业务后续需要请求中的信息时（如 Header、Cookie、URL 参数），可在此处取出所需的值并通过 Conn.Set 保存
+	// 业务后续需要请求中的信息时(如 Header、Cookie、URL 参数)，可在此处取出所需的值并通过 Conn.Set 保存
 	//
 	// 该回调在 Hub.Upgrade 中同步执行，请勿做耗时操作
 	OnConnect func(*Conn, *http.Request)
@@ -150,17 +153,6 @@ type Hooks struct {
 	//   - []Message: 发送队列中从未被写协程取走的消息
 	//   - error: 触发失败的写错误，非写错误关闭时为 nil
 	OnSendAborted func(*Conn, *Message, []Message, error)
-}
-
-// SetLogger 注入日志器
-func (h *Hub) SetLogger(l ILogger) {
-	if l == nil {
-		return
-	}
-	if v := reflect.ValueOf(l); v.Kind() == reflect.Pointer && v.IsNil() {
-		return
-	}
-	h.log = l
 }
 
 // SetHooks 注入事件回调集合，为 nil 的字段不会被覆盖
@@ -213,9 +205,9 @@ func (h *Hub) SetTabID(fn func(*http.Request) string) {
 
 // SetMultiTab 设置某客户端启用多标签页多连接
 //
-// clientTypes 指定允许并存的客户端类型，客户端类型由 [Hub.SetClientType] 解析，列出的值必须与 SetClientType 的返回值一致
+// clientTypes 指定允许并存的客户端类型，客户端类型由 [Hub.SetClientType] 解析；列出的值必须与 SetClientType 的返回值一致
 //
-// 启用后同一用户同一端可建立任意多条连接（客户端换一个 TabID 即可），库不做连接数限制，防刷需由业务侧通过鉴权、单用户连接上限或限流自行处理
+// 启用后同一用户同一端可建立任意多条连接(客户端换一个 TabID 即可)，库不做连接数限制，防刷需由业务侧通过鉴权、单用户连接上限或限流自行处理
 func (h *Hub) SetMultiTab(clientTypes ...string) {
 	var m map[string]struct{}
 	for _, t := range clientTypes {
@@ -274,10 +266,10 @@ func (h *Hub) SetForwarder(f IForwarder) error {
 	if f == nil {
 		return nil
 	}
-	h.forwarder = f
 	if err := f.Subscribe(context.Background(), h.nodeID, h.handleForwarded); err != nil {
 		return &opError{op: "forwarder subscribe failed", err: err}
 	}
+	h.forwarder = f
 	h.forwarderSubscribed = true
 	return nil
 }

@@ -8,17 +8,17 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// closeMode 关闭模式
+// 关闭模式
 type closeMode uint8
 
 const (
-	// 读侧已失败（客户端主动断开、读超时、协议错误、超出读上限等），对端已不可用，不再写关闭帧，直接丢弃 out 并拆除连接
+	// 读侧已失败(客户端主动断开、读超时、协议错误、超出读上限等)，客户端已不可用，不再写关闭帧，直接丢弃 out 并拆除连接
 	closeNatural closeMode = iota
-	// 业务主动关闭（Conn.Close/CloseWithCode、Hub.Remove、Hub.Close 停机），先等待排空 jobs，再排空 out 后写关闭帧
+	// 业务主动关闭(Conn.Close/CloseWithCode、Hub.Remove、Hub.Close 停机)，先等待排空 jobs，再排空 out 后写关闭帧
 	closeGraceful
-	// 连接被顶替或踢除（本地同槽位顶替、集群 kick），只排空 out，不等待排空 jobs，随后写关闭帧
+	// 连接被顶替或踢除(本地同槽位顶替、集群 kick)，只排空 out，不等待排空 jobs，随后写关闭帧
 	closeFlush
-	// 保护性立即断开（慢消费者、集群续期未命中驱逐僵尸连接），直接写关闭帧并丢弃 out 中积压消息，不等待排空 jobs
+	// 保护性立即断开(慢消费者、集群续期未命中驱逐僵尸连接)，直接写关闭帧并丢弃 out 中积压消息，不等待排空 jobs
 	closeForced
 )
 
@@ -51,8 +51,12 @@ func (h *Hub) Close(ctx context.Context) error {
 	h.mu.Unlock()
 
 	// 关闭全部连接
+	payload := websocket.FormatCloseMessage(websocket.CloseGoingAway, "server shutting down")
 	h.pool.rangeAll(func(c *Conn) bool {
-		c.CloseWithCode(websocket.CloseGoingAway, "server shutting down")
+		info := &closeInfo{mode: closeGraceful, payload: payload}
+		if c.closeState.CompareAndSwap(nil, info) {
+			_ = c.ws.SetReadDeadline(time.Now())
+		}
 		return true
 	})
 
@@ -90,15 +94,52 @@ func (h *Hub) remove(c *Conn) {
 
 	switch info.mode {
 	case closeGraceful:
-		h.closeGraceful(c, info)
+		{
+			close(c.jobs)
+
+			workersDone := make(chan struct{})
+			go func() { // 新开协程等待 worker 退出，让监听 worker 执行超时能同时运行
+				c.workers.Wait()
+				close(workersDone)
+			}()
+
+			timer := time.NewTimer(h.cfg.CloseTimeout)
+			defer timer.Stop()
+
+			select {
+			case <-workersDone: // 正常排空，走优雅路径
+				c.sendClosed.Store(true)
+				h.flushClose(c, info.payload)
+				h.invokeClose(c, false)
+			case <-timer.C: // 超时，走强制关闭路径
+				h.logger().Warn("wskit: graceful close drain timeout, force close", "connID", c.connID, "userID", c.userID, "timeout", h.cfg.CloseTimeout)
+
+				c.sendClosed.Store(true)
+				if info.payload != nil {
+					deadline := time.Now().Add(min(h.cfg.WriteDeadline, h.cfg.CloseTimeout))
+					_ = c.ws.WriteControl(websocket.CloseMessage, info.payload, deadline)
+				}
+				// 通知 writePump 立即退出，丢弃 out 中剩余消息
+				close(c.writeStop)
+				_ = c.ws.Close()
+
+				// 等待 writePump 退出
+				<-c.writeDone
+				h.reportAborted(c)
+
+				go func() { // 新开协程继续等待 worker 退出
+					<-workersDone
+					h.invokeClose(c, false)
+				}()
+			}
+		}
 	case closeFlush:
 		// 立即拒绝发送并关闭任务队列
 		c.sendClosed.Store(true)
 		close(c.jobs)
 		h.flushClose(c, info.payload)
-
 		go h.invokeClose(c)
-	default: // closeForced / closeNatural：绕过 out 直接写关闭帧，丢弃队列中剩余消息
+	default: // closeForced 或 closeNatural
 		c.sendClosed.Store(true)
 		close(c.jobs)
 
@@ -116,51 +157,7 @@ func (h *Hub) remove(c *Conn) {
 	}
 }
 
-// 优雅关闭：先排空 jobs，再排空 out 并写出关闭帧
-func (h *Hub) closeGraceful(c *Conn, info *closeInfo) {
-	close(c.jobs)
-
-	workersDone := make(chan struct{})
-	go func() { // 新开协程等待 worker 退出，让监听 worker 执行超时能同时运行
-		c.workers.Wait()
-		close(workersDone)
-	}()
-
-	timer := time.NewTimer(h.cfg.CloseTimeout)
-	defer timer.Stop()
-
-	select {
-	case <-workersDone: // 正常排空，走优雅路径
-		c.sendClosed.Store(true)
-		h.flushClose(c, info.payload)
-		h.invoke(c, "OnClose", h.hooks.OnClose)
-		h.wg.Done()
-	case <-timer.C: // 超时，走强制关闭路径
-		h.logger().Warn("wskit: graceful close drain timeout, force close",
-			"connID", c.connID, "userID", c.userID, "timeout", h.cfg.CloseTimeout)
-
-		c.sendClosed.Store(true)
-		if info.payload != nil {
-			deadline := time.Now().Add(min(h.cfg.WriteDeadline, h.cfg.CloseTimeout))
-			_ = c.ws.WriteControl(websocket.CloseMessage, info.payload, deadline)
-		}
-		// 通知 writePump 立即退出，丢弃 out 中剩余消息
-		close(c.writeStop)
-		_ = c.ws.Close()
-
-		// 等待 writePump 退出
-		<-c.writeDone
-		h.reportAborted(c)
-
-		go func() { // 新开协程继续等待 worker 退出
-			<-workersDone
-			h.invoke(c, "OnClose", h.hooks.OnClose)
-			h.wg.Done()
-		}()
-	}
-}
-
-// 把关闭帧投递给写协程，等其真正写出后释放 socket，并上报未写出的消息
+// 把关闭帧投递给写协程，并上报未写出的消息
 func (h *Hub) flushClose(c *Conn, payload []byte) {
 	select {
 	case c.out <- Message{Type: websocket.CloseMessage, Data: payload}:
@@ -173,14 +170,18 @@ func (h *Hub) flushClose(c *Conn, payload []byte) {
 	h.reportAborted(c)
 }
 
-// 等待本连接 worker 全部退出后回调 OnClose 并释放 Hub 等待计数
-func (h *Hub) invokeClose(c *Conn) {
-	c.workers.Wait()
+// 调用 OnClose 回调并释放 WaitGroup
+//
+// nowait 是否等待连接的所有 worker 退出，默认等待
+func (h *Hub) invokeClose(c *Conn, nowait ...bool) {
+	if len(nowait) == 0 || nowait[0] {
+		c.workers.Wait()
+	}
 	h.invoke(c, "OnClose", h.hooks.OnClose)
 	h.wg.Done()
 }
 
-// 把连接拆除时未写出的出站消息交回业务
+// 把 out 中未写出的消息上报给业务侧，即调用 OnSendAborted 回调
 func (h *Hub) reportAborted(c *Conn) {
 	fn := h.hooks.OnSendAborted
 	if fn == nil {
@@ -219,12 +220,12 @@ func (h *Hub) reportAborted(c *Conn) {
 	fn(c, fm, dropped, cause)
 }
 
-// Close 以正常关闭码发起优雅关闭
+// Close 以正常关闭码关闭连接
 //
 // 该方法只发起关闭流程，不等待关闭完成；连接彻底关闭以 OnClose 回调为准
 func (c *Conn) Close() { c.CloseWithCode(websocket.CloseNormalClosure, "") }
 
-// CloseWithCode 以指定关闭码和说明发起优雅关闭
+// CloseWithCode 以指定关闭码和说明关闭连接
 //
 // 该方法只发起关闭流程，不等待关闭完成;连接彻底关闭以 OnClose 回调为准
 func (c *Conn) CloseWithCode(code int, text string) {
@@ -236,7 +237,7 @@ func (c *Conn) CloseWithCode(code int, text string) {
 // 返回 false 表示已有其它路径发起关闭，本次未抢占到关闭权
 func (c *Conn) beginClose(mode closeMode, code int, text string) bool {
 	if c.closeState.Load() != nil {
-		return false
+		return false // 已有其它路径发起关闭
 	}
 	// 关闭帧 payload 上限 125 字节，超长会导致控制帧写出失败，客户端收到 1006 而非预期关闭码
 	const maxReason = 123
@@ -254,7 +255,7 @@ func (c *Conn) beginClose(mode closeMode, code int, text string) bool {
 	if !c.closeState.CompareAndSwap(nil, info) {
 		return false
 	}
-	// 让阻塞中的 ReadMessage 立即返回
+	// 让阻塞中的 ReadMessage 立即返回，停止读取后期新消息
 	_ = c.ws.SetReadDeadline(time.Now())
 	return true
 }

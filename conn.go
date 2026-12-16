@@ -93,15 +93,18 @@ func (c *Conn) TabID() string { return c.tabID }
 // IsClosing 返回连接是否已进入关闭流程
 func (c *Conn) IsClosing() bool { return c.closeState.Load() != nil }
 
-// IsSendClosed 返回发送侧是否已关闭（是否仍允许向客户端发送消息）
+// IsSendClosed 返回发送侧是否已关闭(是否停止向客户端发送消息)
 //
 // 优雅关闭排空 jobs 期间仍允许向客户端发送消息，此时返回 false；排空完成后才返回 true
 //
-// 写协程写失败时发送侧同样不可用，会提前返回 true
+// 写协程写失败时发送侧同样不可用，返回 true
 func (c *Conn) IsSendClosed() bool { return c.sendClosed.Load() }
 
 // RemoteAddr 返回客户端地址
 func (c *Conn) RemoteAddr() string { return c.ws.RemoteAddr().String() }
+
+// LocalAddr 返回本机服务端地址
+func (c *Conn) LocalAddr() string { return c.ws.LocalAddr().String() }
 
 // Set 存储连接级自定义数据，传入 nil 表示删除
 func (c *Conn) Set(key string, val any) {
@@ -122,7 +125,7 @@ func (c *Conn) Del(key string) {
 	c.keys.Delete(key)
 }
 
-// Meta 返回连接在集群中的位置信息快照
+// Meta 返回连接在集群中的信息快照
 func (c *Conn) Meta() ConnMeta {
 	return ConnMeta{
 		ConnID:     c.connID,
@@ -133,10 +136,10 @@ func (c *Conn) Meta() ConnMeta {
 	}
 }
 
-// 刷新读超时；关闭流程开始或写侧已失败后改为立即到期，确保读侧尽快退出
+// 刷新读超时：关闭流程开始或写侧已失败后改为立即到期，确保读侧尽快退出
 func (c *Conn) refreshReadDeadline() error {
+	// 处理 beginClose 方法设置closeState 时与 SetReadDeadline 的竞态
 	// 先按正常超时续期，再检查关闭状态
-	// 若 beginClose 的唤醒恰好落在检查与设值之间，会被本次续期覆盖，故设值后需再检查并补一次立即到期
 	err := c.ws.SetReadDeadline(time.Now().Add(c.hub.cfg.ReadDeadline))
 	if c.IsClosing() || c.IsSendClosed() {
 		return c.ws.SetReadDeadline(time.Now())
@@ -150,7 +153,7 @@ func (c *Conn) failWrite(op string, err error) {
 	c.sendClosed.Store(true)
 	// 让阻塞中的 ReadMessage 立即返回
 	_ = c.ws.SetReadDeadline(time.Now())
-	if report {
+	if report { // 避免写失败造成大量错误上报，所以只在未关闭时上报，关闭过程中的失败由 OnSendAborted 处理
 		c.hub.reportError(c, err, op)
 	}
 }
@@ -166,8 +169,7 @@ func (c *Conn) writePump() {
 		case m := <-c.out: // 写消息的 channel
 			_ = c.ws.SetWriteDeadline(time.Now().Add(c.hub.cfg.WriteDeadline))
 			if err := c.ws.WriteMessage(m.Type, m.Data); err != nil {
-				// 只记录业务帧，关闭帧写失败不算业务消息
-				if m.isDataFrame() {
+				if m.isDataFrame() { // 只记录业务帧，关闭帧写失败不算业务消息
 					c.writeFail = &writeFailure{msg: m, err: err}
 					c.failWrite("write message failed", err)
 				} else {
@@ -178,12 +180,11 @@ func (c *Conn) writePump() {
 			if m.Type == websocket.CloseMessage {
 				return
 			}
-		case <-ticker.C:
+		case <-ticker.C: // 服务端心跳 channel
 			// 已进入关闭流程时不再续期与探活
 			if c.IsClosing() {
 				continue
 			}
-
 			// 集群续期：同时校验注册记录是否存在、用户槽位是否仍归属本连接
 			ok, err := c.hub.registry.Renew(context.Background(), c.Meta())
 			switch {
@@ -222,14 +223,12 @@ func (c *Conn) readPump() {
 	c.ws.SetReadLimit(c.hub.cfg.ReadLimit)
 	_ = c.refreshReadDeadline()
 
-	// 服务端发 PING 客户端回 PONG
-	// PONG 消息的处理方法
+	// PONG 消息的处理方法：服务端发 PING 客户端回 PONG
 	c.ws.SetPongHandler(func(string) error {
 		return c.refreshReadDeadline()
 	})
 
-	// 客户端发 PING 服务端回 PONG
-	// PING 消息的处理方法
+	// PING 消息的处理方法：客户端发 PING 服务端回 PONG
 	c.ws.SetPingHandler(func(appData string) error {
 		err := c.ws.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(c.hub.cfg.WriteDeadline))
 		if err == nil {
@@ -244,13 +243,13 @@ func (c *Conn) readPump() {
 		}
 		msgType, data, err := c.ws.ReadMessage()
 		if err != nil {
-			// 正常关闭（1000/1001）不算错误；连接已开始关闭或写侧已失败时，写侧已上报过，不再重复上报
+			// 正常关闭(1000/1001)不算错误；连接已开始关闭或写侧已失败时，写侧已上报过，不再重复上报
 			if !c.IsClosing() && !c.IsSendClosed() && !websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
 				c.hub.reportError(c, err)
 			}
 			return
 		}
-		// 客户端应用层心跳，客户端检测服务端是否存活
+		// 客户端应用层心跳：客户端检测服务端是否存活
 		if msgType == websocket.TextMessage && len(data) == 4 && string(data) == "PING" {
 			_ = c.SendTextRaw(pongPayload)
 			continue

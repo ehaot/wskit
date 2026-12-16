@@ -38,9 +38,9 @@ func newPool() *pool {
 
 // 把连接放入连接池
 //
-// 已存在旧连接，则返回被顶替的旧连接，由调用方负责关闭它
+// 存在旧连接时，返回被顶替的旧连接，由调用方负责关闭它
 func (p *pool) add(c *Conn) (evicted *Conn) {
-	// 先处理用户槽位：先算出被顶替的旧连接并在返回时交给调用方关闭
+	// 先处理用户槽位：先算出被顶替的旧连接
 	if c.userID != "" {
 		p.userMu.Lock()
 		m := p.byUser[c.userID]
@@ -55,7 +55,7 @@ func (p *pool) add(c *Conn) (evicted *Conn) {
 		p.userMu.Unlock()
 	}
 
-	// 用户槽位处理完并释放锁后再写 ID 分片索引
+	// 用户槽位处理完并释放锁后再写 connID 分片索引
 	sh := p.shardFor(c.connID)
 	sh.mu.Lock()
 	if _, ext := sh.conns[c.connID]; !ext {
@@ -95,7 +95,7 @@ func (p *pool) remove(c *Conn) {
 	p.userMu.Unlock()
 }
 
-// 根据 ConnID 获取连接，未取到返回 nil
+// 根据 ConnID 获取连接，未找到时返回 nil
 func (p *pool) get(connID string) *Conn {
 	sh := p.shardFor(connID)
 	sh.mu.RLock()
@@ -119,7 +119,7 @@ func (p *pool) getByUser(userID string) []*Conn {
 	return out
 }
 
-// 返回某用户某客户端的全部连接（多 tab 时会有多条）
+// 返回某用户某客户端的全部连接(多 tab 时会有多条)
 func (p *pool) getByUserClient(userID, clientType string) []*Conn {
 	p.userMu.RLock()
 	m := p.byUser[userID]

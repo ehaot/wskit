@@ -5,7 +5,7 @@ import "context"
 // ConnMeta 描述一条连接在集群中的位置信息
 type ConnMeta struct {
 	ConnID     string // 连接唯一 ID
-	UserID     string // 用户 ID（匿名连接为空）
+	UserID     string // 用户 ID (匿名连接为空)
 	ClientType string // 客户端类型
 	TabID      string // 标签页 ID
 	NodeID     string // 所在服务器节点 ID
@@ -21,18 +21,17 @@ func (m ConnMeta) SlotKey() string {
 
 // IConnRegistry 集群模式下连接的注册表接口
 type IConnRegistry interface {
-	// Register 注册连接，返回被顶替的旧连接（如有）
+	// Register 注册连接
 	//
-	// 当同一(UserID,SlotKey)已存在另一条连接时，返回旧连接信息，调用方负责向旧连接所在节点发送 kick
+	// 当同一槽位键(UserID,SlotKey)已存在另一条连接时，返回旧连接信息，调用方负责向旧连接所在节点发送 kick
 	Register(ctx context.Context, m ConnMeta) (evicted *ConnMeta, err error)
 
 	// Unregister 注销一条连接
 	Unregister(ctx context.Context, connID string) error
 
-	// Renew 续期连接的注册信息（刷新 TTL），并校验该连接是否仍归属本连接
+	// Renew 续期连接的注册信息(刷新 TTL)，并校验该连接是否仍归属本连接
 	//
-	// ok == false 且 err == nil 时该连接已不属于本连接：注册记录已丢失，或该用户槽位已被其它连接抢占
-	//
+	// ok == false 且 err == nil 时该连接已不属于本连接：注册记录已丢失，或该用户槽位已被其它连接抢占，
 	// 连续未命中达到 [Config.RenewMismatchEvictAfter] 后驱逐连接
 	Renew(ctx context.Context, m ConnMeta) (ok bool, err error)
 

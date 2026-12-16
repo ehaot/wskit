@@ -43,9 +43,9 @@ func (noopForwarder) Close() error                                          { re
 // forwardedPayload 跨节点转发的消息格式
 type forwardedPayload struct {
 	Kind    int      `json:"kind"`              // fwdKindMessage 或 fwdKindKick
-	ConnID  string   `json:"connId,omitempty"`  // 目标连接 ID（单发）
-	ConnIDs []string `json:"connIds,omitempty"` // 目标连接 ID 列表（批量转发）
-	All     bool     `json:"all,omitempty"`     // 广播到所有本地连接
+	ConnID  string   `json:"connId,omitempty"`  // 目标连接 ID
+	ConnIDs []string `json:"connIds,omitempty"` // 目标连接 ID 列表
+	All     bool     `json:"all,omitempty"`     // 是否广播到所有本地连接
 	Origin  string   `json:"origin,omitempty"`  // 发起广播的节点 ID，接收端据此跳过自身
 	MsgType int      `json:"msgType,omitempty"` // WebSocket 消息类型
 	Data    []byte   `json:"data,omitempty"`    // 消息内容
@@ -65,7 +65,7 @@ func decodeForward(b []byte) (forwardedPayload, error) {
 
 // 按节点分组批量转发
 func (h *Hub) forwardByNode(remote map[string][]string, m Message) error {
-	// forwardBatchSize 限制单次跨节点转发携带的连接数，避免单条 payload 过大
+	// 限制单次跨节点转发携带的连接数，避免单条 payload 过大
 	const forwardBatchSize = 512
 
 	var errs []error
@@ -122,7 +122,7 @@ func (h *Hub) handleForwarded(payload []byte) {
 			}
 		}
 
-		for _, id := range p.ConnIDs { // 批量转发
+		for _, id := range p.ConnIDs { // 群发
 			if c := h.pool.get(id); c != nil {
 				_ = c.Send(m)
 			}

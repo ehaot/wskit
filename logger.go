@@ -1,8 +1,11 @@
 package wskit
 
-import "log/slog"
+import (
+	"log/slog"
+	"reflect"
+)
 
-// Logger 库内使用的日志接口
+// 日志记录器接口
 type ILogger interface {
 	Debug(msg string, args ...any)
 	Info(msg string, args ...any)
@@ -10,7 +13,20 @@ type ILogger interface {
 	Error(msg string, args ...any)
 }
 
-// 返回 Hub 的日志接口，如果没有设置则返回默认的日志接口
+var _ ILogger = (*slog.Logger)(nil)
+
+// SetLogger 设置日志记录器
+func (h *Hub) SetLogger(l ILogger) {
+	if l == nil {
+		return
+	}
+	if v := reflect.ValueOf(l); v.Kind() == reflect.Pointer && v.IsNil() {
+		return
+	}
+	h.log = l
+}
+
+// 得到日志记录器
 func (h *Hub) logger() ILogger {
 	if h.log != nil {
 		return h.log

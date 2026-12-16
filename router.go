@@ -6,22 +6,21 @@ type Handler func(*Context)
 // router 路由表
 type router map[string]Handler
 
-// newRouter 创建一个新的路由表
 func newRouter() router {
 	return make(router)
 }
 
-// register 注册一个路由处理函数
+// 注册一个路由处理函数
 func (r router) register(route string, h Handler) {
 	r[route] = h
 }
 
-// lookup 查找路由处理函数，未找到返回 nil
+// 查找路由处理函数，未找到时返回 nil
 func (r router) lookup(route string) Handler {
 	return r[route]
 }
 
-// RouteGroup 是路由分组，注册的路由会自动加上统一前缀
+// RouteGroup 路由分组，注册的路由会自动加上统一前缀
 type RouteGroup struct {
 	router router
 	prefix string

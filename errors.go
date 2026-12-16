@@ -22,13 +22,13 @@ var (
 )
 
 const (
-	// CloseCodeReplaced 同一用户同一客户端槽位的连接被新连接顶替（多端登录互踢）
+	// CloseCodeReplaced 同一用户同一客户端槽位的连接被新连接顶替(多端登录互踢)
 	CloseCodeReplaced = 4000
 	// CloseCodeRemoved 连接被服务端通过 [Hub.Remove] 主动移除
 	CloseCodeRemoved = 4001
 	// CloseCodeRouteMismatch 集群注册表中的归属已被其他连接抢占或记录已过期，本连接连续续期未命中达到阈值后被驱逐
 	CloseCodeRouteMismatch = 4002
-	// CloseCodeSlowConsumer 回调队列积压超过上限，服务端主动断开慢消费者
+	// CloseCodeSlowConsumer Jobs 队列积压超过上限，服务端主动断开慢消费者
 	CloseCodeSlowConsumer = 4003
 )
 
@@ -37,7 +37,7 @@ type errSummary struct {
 	closed    int   // ErrConnClosed 次数
 	queueFull int   // ErrSendQueueFull 次数
 	notFound  int   // ErrConnNotFound 次数
-	other     int   // 其它错误次数（registry / forwarder 等）
+	other     int   // 其它错误次数(registry / forwarder 等)
 	firstErr  error // 首个非哨兵错误，供 errors.As 解出原始错误
 }
 
@@ -49,7 +49,7 @@ func (s errSummary) Err() error {
 	return s
 }
 
-// 仅在调用方真正使用错误时才拼接文本，未使用时零字符串分配
+// 实现 error interface
 func (s errSummary) Error() string {
 	var b strings.Builder
 	b.WriteString("wskit: batch failed")
@@ -72,7 +72,7 @@ func (s errSummary) Error() string {
 	return b.String()
 }
 
-// 按类别计数匹配哨兵错误，保持 errors.Is 语义；其余错误交给 firstErr
+// 按类别计数匹配哨兵错误，保持 errors.Is 语义
 func (s errSummary) Is(target error) bool {
 	switch target {
 	case ErrConnClosed:
@@ -85,7 +85,7 @@ func (s errSummary) Is(target error) bool {
 	return errors.Is(s.firstErr, target)
 }
 
-// 暴露首个非哨兵错误，errors.As 仍可取到 registry / forwarder 的原始错误
+// 返回首个非哨兵错误
 func (s errSummary) Unwrap() error { return s.firstErr }
 
 // 记录一次失败，nil 忽略
@@ -112,5 +112,6 @@ type opError struct {
 	err error
 }
 
-func (e *opError) Error() string { return "wskit: " + e.op + ": " + e.err.Error() }
-func (e *opError) Unwrap() error { return e.err }
+func (e *opError) Error() string        { return "wskit: " + e.op + ": " + e.err.Error() }
+func (e *opError) Unwrap() error        { return e.err }
+func (e *opError) Is(target error) bool { return errors.Is(e.err, target) }

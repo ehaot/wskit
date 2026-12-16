@@ -59,7 +59,7 @@ func (h *Hub) SendConn(connID string, m Message) error {
 		return ErrConnNotFound
 	}
 	if meta.NodeID == h.nodeID {
-		// 注册在本机但连接池没有——竞态，刚关闭的竞态，视为已断开
+		// 注册在本机但连接池没有，刚关闭的竞态，视为已断开
 		return ErrConnNotFound
 	}
 
@@ -133,6 +133,7 @@ func (h *Hub) SendMultiConn(connIDs []string, m Message) error {
 			s.add(c.Send(m))
 			continue
 		}
+
 		meta, ok, err := h.registry.LookupByConnID(context.Background(), id)
 		if err != nil {
 			s.add(err)
@@ -156,7 +157,7 @@ func (h *Hub) SendMultiConn(connIDs []string, m Message) error {
 // SendMultiUser 向多个用户的所有在线端发送消息
 func (h *Hub) SendMultiUser(userIDs []string, m Message) error {
 	var s errSummary
-	if _, local := h.registry.(*localRegistry); local {
+	if _, ok := h.registry.(*localRegistry); ok {
 		for _, uid := range userIDs {
 			conns := h.pool.getByUser(uid)
 			if len(conns) == 0 {
@@ -202,6 +203,8 @@ func (h *Hub) SendMultiUser(userIDs []string, m Message) error {
 }
 
 // SendFilter 向本机满足条件的连接发送消息
+//
+// pred 为 nil 时向本机所有连接发送
 func (h *Hub) SendFilter(m Message, pred func(*Conn) bool) error {
 	var s errSummary
 	h.pool.rangeAll(func(c *Conn) bool {

@@ -43,7 +43,7 @@ func decodeEnvelope(raw []byte) (route string, data json.RawMessage, routed bool
 //
 // 判定规则：
 //   - 跳过前导空白后，必须以 '{' 开头
-//   - 找到第一个 key 为 route 的出现（大小写不敏感）
+//   - 找到第一个 key 为 route 的位置(大小写不敏感)
 //   - 该 key 的值必须是以双引号包裹的非空字符串
 //   - 命中第一个 route key 后立即给出结论，不再向后扫描
 func hasRoute(b []byte) bool {

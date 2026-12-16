@@ -17,7 +17,7 @@ type Hub struct {
 	nodeID string // 节点ID
 	log    ILogger
 	cfg    setting
-	router router // 消息路由表——路由数据
+	router router // 消息路由表(路由数据)
 	hooks  Hooks
 
 	Upgrader *websocket.Upgrader
@@ -25,14 +25,14 @@ type Hub struct {
 	pool    *pool     // 本机 websocket 连接池
 	ctxPool sync.Pool // 路由上下文对象池
 
-	tabID      func(*http.Request) string // tabID 解析浏览器标签页 ID，仅对开启多 tab 的客户端调用
-	clientType func(*http.Request) string // clientType 解析客户端类型
+	tabID      func(*http.Request) string // 解析浏览器标签页 ID，仅对开启多 tab 的客户端调用
+	clientType func(*http.Request) string // 解析客户端类型
 
 	registry            IConnRegistry // 集群模式下连接的注册表
 	forwarder           IForwarder    // 集群模式下消息的转发器
 	forwarderSubscribed bool          // 是否已向集群消息转发器完成订阅
 
-	closed bool // 表示 Hub 已关闭，不再接收新连接
+	closed bool // 表示 Hub 已关闭
 	mu     sync.RWMutex
 	wg     sync.WaitGroup
 }
@@ -42,7 +42,7 @@ func New() *Hub { return NewWithConfig(Config{}) }
 
 // NewWithConfig 按自定义配置创建 Hub 实例，未填写的字段使用默认值
 func NewWithConfig(cfg Config) *Hub {
-	s := resolve(cfg)
+	s := cfg.resolve()
 
 	// 心跳周期必须小于读超时，否则连接会被误判为断开
 	if s.PingPeriod >= s.ReadDeadline {
@@ -103,11 +103,9 @@ func (h *Hub) Upgrade(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err // gorilla 内部已写出错误响应，所以直接返回
 	}
-
+	// 创建连接对象并入池
 	c := newConn(h, wsConn, r, userID, clientType)
-
 	evicted := h.pool.add(c)
-
 	// 入池后复查 Hub 是否已关闭：Hub.Close() 在 pool.rangeAll 后如果有新连接入池会导致该连接无法被关闭
 	h.mu.RLock()
 	closed := h.closed
@@ -123,8 +121,7 @@ func (h *Hub) Upgrade(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	if evicted != nil {
-		h.logger().Info("wskit: evict local duplicate connection",
-			"userID", userID, "clientType", clientType, "tabID", c.tabID, "oldConnID", evicted.connID, "newConnID", c.connID)
+		h.logger().Info("wskit: evict local duplicate connection", "userID", userID, "slot", c.slot, "oldConnID", evicted.connID, "newConnID", c.connID)
 
 		evicted.beginClose(closeFlush, CloseCodeReplaced, "replaced by a newer connection")
 	}
@@ -183,7 +180,7 @@ func (h *Hub) Group(prefix string) *RouteGroup {
 // Count 返回当前连接数
 func (h *Hub) Count() int64 { return h.pool.size() }
 
-// NodeID 返回当前 Hub 的节点 ID（集群模式下用于区分不同服务器）
+// NodeID 返回当前 Hub 的节点 ID (集群模式下用于区分不同服务器)
 func (h *Hub) NodeID() string { return h.nodeID }
 
 // ConnByID 按连接 ID 取连接，未找到时返回 nil
@@ -191,7 +188,7 @@ func (h *Hub) ConnByID(connID string) *Conn { return h.pool.get(connID) }
 
 // Conns 返回本机连接池中所有连接的快照
 //
-// 只包含本节点连接；返回后连接可能已经被关闭，可用 [Conn.IsSendClosed] 判断
+// 返回后连接可能已经被关闭，可用 [Conn.IsSendClosed] 判断
 func (h *Hub) Conns() []*Conn {
 	conns := make([]*Conn, 0, int(h.pool.size()))
 	for _, sh := range h.pool.shards {
@@ -211,7 +208,7 @@ func (h *Hub) ConnByUserClient(userID, clientType string) *Conn {
 	return h.pool.getConnByUserClient(userID, clientType)
 }
 
-// ConnsByUserClient 返回某用户某客户端的全部连接（多 tab 时会有多条）
+// ConnsByUserClient 返回某用户某客户端的全部连接(开启多 tab 时会有多条)
 func (h *Hub) ConnsByUserClient(userID, clientType string) []*Conn {
 	return h.pool.getByUserClient(userID, clientType)
 }
@@ -238,6 +235,7 @@ func (h *Hub) invokeConnect(c *Conn, r *http.Request) {
 	fn(c, r)
 }
 
+// 上报错误事件
 func (h *Hub) reportError(c *Conn, err error, op ...string) {
 	if err == nil {
 		return

@@ -27,7 +27,7 @@ func NewRegistry(c redis.UniversalClient, opts ...Option) *RedisRegistry {
 	return &RedisRegistry{cli: c, prefix: o.prefix, connTTL: o.connTTL}
 }
 
-// Register 注册连接，返回被顶替的旧连接(如有)
+// Register 注册连接；存在旧连接时，返回被顶替的旧连接
 func (r *RedisRegistry) Register(ctx context.Context, m wskit.ConnMeta) (*wskit.ConnMeta, error) {
 	ck := r.connKey(m.ConnID)
 	nk := r.nodeKey(m.NodeID)
@@ -52,7 +52,7 @@ func (r *RedisRegistry) Register(ctx context.Context, m wskit.ConnMeta) (*wskit.
 		return nil, nil
 	}
 
-	oldConnID, err := r.registerUser(ctx, m.UserID, m.SlotKey(), m.ConnID)
+	oldConnID, err := r.registerUser(ctx, m)
 	if err != nil && !errors.Is(err, redis.Nil) {
 		// 注册失败，回滚已写入的 conn 元数据，避免留下无人认领的孤儿连接
 		_ = r.cli.Del(ctx, ck).Err()
@@ -90,12 +90,12 @@ func (r *RedisRegistry) Unregister(ctx context.Context, connID string) error {
 
 	pipe := r.cli.Pipeline()
 	if userId != "" && slot != "" {
-		r.unregisterUser(ctx, pipe, userId, slot, connID)
+		pipe.Eval(ctx, unregisterUserLua, []string{r.userKey(userId)}, slot, connID)
 	}
 	if nodeId != "" {
 		pipe.SRem(ctx, r.nodeKey(nodeId), connID)
 	}
-	if _, err := pipe.Exec(ctx); err != nil {
+	if _, err = pipe.Exec(ctx); err != nil {
 		return err
 	}
 	return nil
@@ -104,8 +104,8 @@ func (r *RedisRegistry) Unregister(ctx context.Context, connID string) error {
 // Renew 续期连接及其索引，并校验该连接是否仍归属本连接
 //
 // 返回 false 且 err == nil 表示连接已不属于本连接：
-//   - userKey 中的槽位已指向其它连接（被顶替）
-//   - conn 键不存在（记录丢失或已过期）
+//   - userKey 中的槽位已指向其它连接(被顶替)
+//   - conn 键不存在(记录丢失或已过期)
 func (r *RedisRegistry) Renew(ctx context.Context, m wskit.ConnMeta) (bool, error) {
 	pipe := r.cli.Pipeline()
 	expireConn := pipe.Expire(ctx, r.connKey(m.ConnID), r.connTTL)
@@ -145,8 +145,8 @@ func (r *RedisRegistry) Renew(ctx context.Context, m wskit.ConnMeta) (bool, erro
 			return false, nil
 		}
 	case errors.Is(err, redis.Nil):
-		// 用户索引丢失（整键过期或本连接槽位丢失），补写丢失的用户索引槽位
-		healed, err := r.healUserIndex(ctx, m.UserID, m.SlotKey(), m.ConnID)
+		// 用户索引丢失(整键过期或本连接槽位丢失)，补写丢失的用户索引槽位
+		healed, err := r.healUserIndex(ctx, m)
 		if err != nil {
 			return false, err
 		}
@@ -238,7 +238,7 @@ func (r *RedisRegistry) LookupByConnID(ctx context.Context, connID string) (wski
 	}, true, nil
 }
 
-// takeConn 原子读取并删除一条连接的元数据
+// 原子读取并删除一条连接的元数据
 func (r *RedisRegistry) takeConn(ctx context.Context, connID string) (*wskit.ConnMeta, error) {
 	vals, err := takeConnScript.Run(ctx, r.cli, []string{r.connKey(connID)}).Slice()
 	if err != nil {
@@ -268,7 +268,7 @@ func (r *RedisRegistry) takeConn(ctx context.Context, connID string) (*wskit.Con
 	return &m, nil
 }
 
-// 批量取连接元数据，自动跳过已过期的连接，并返回 conn 键已失效的 connID，供调用方清理索引
+// 批量获取连接元数据，自动跳过已过期的连接，并返回 conn 键已失效的 connID，供调用方清理索引
 func (r *RedisRegistry) metasByConnIDs(ctx context.Context, connIDs []string) ([]wskit.ConnMeta, []string, error) {
 	if len(connIDs) == 0 {
 		return nil, nil, nil
@@ -302,7 +302,7 @@ func (r *RedisRegistry) metasByConnIDs(ctx context.Context, connIDs []string) ([
 		})
 	}
 
-	// 排序以便结果稳定（同端、同槽位、同连接 ID 归一）
+	// 排序以便结果稳定(同端、同槽位、同连接 ID 归一)
 	slices.SortFunc(out, func(a, b wskit.ConnMeta) int {
 		if c := strings.Compare(a.ClientType, b.ClientType); c != 0 {
 			return c
@@ -351,21 +351,18 @@ var (
 )
 
 // 原子写入 user 索引，返回被顶替的旧 connID
-func (r *RedisRegistry) registerUser(ctx context.Context, userID, slot, connID string) (string, error) {
-	return registerUserScript.Run(ctx, r.cli, []string{r.userKey(userID)}, slot, connID, int(r.connTTL/time.Second)).Text()
+// 若字段已存在则会覆盖原有值
+func (r *RedisRegistry) registerUser(ctx context.Context, m wskit.ConnMeta) (string, error) {
+	return registerUserScript.Run(ctx, r.cli, []string{r.userKey(m.UserID)}, m.TabID, m.ConnID, int(r.connTTL/time.Second)).Text()
 }
 
-// 用户索引槽位丢失时补写回本连接，返回补写后的最终 owner connID
-func (r *RedisRegistry) healUserIndex(ctx context.Context, userID, slot, connID string) (string, error) {
-	return healUserScript.Run(ctx, r.cli, []string{r.userKey(userID)}, slot, connID, int(r.connTTL/time.Second)).Text()
+// 用户索引槽位丢失时补写回本连接，返回补写后的最终 connID
+// 仅在字段不存在时设置值
+func (r *RedisRegistry) healUserIndex(ctx context.Context, m wskit.ConnMeta) (string, error) {
+	return healUserScript.Run(ctx, r.cli, []string{r.userKey(m.UserID)}, m.TabID, m.ConnID, int(r.connTTL/time.Second)).Text()
 }
 
 // 删除 conn 键并返回 {userID, slot, nodeID}
 func (r *RedisRegistry) unregisterConn(ctx context.Context, connID string) ([]any, error) {
 	return unregisterConnScript.Run(ctx, r.cli, []string{r.connKey(connID)}).Slice()
-}
-
-// 把清理 user 索引的命令挂到 pipeline 上，由调用方统一 Exec
-func (r *RedisRegistry) unregisterUser(ctx context.Context, pipe redis.Pipeliner, userID, slot, connID string) {
-	pipe.Eval(ctx, unregisterUserLua, []string{r.userKey(userID)}, slot, connID)
 }
