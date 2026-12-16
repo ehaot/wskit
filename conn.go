@@ -138,7 +138,7 @@ func (c *Conn) Meta() ConnMeta {
 
 // 刷新读超时：关闭流程开始或写侧已失败后改为立即到期，确保读侧尽快退出
 func (c *Conn) refreshReadDeadline() error {
-	// 处理 beginClose 方法设置closeState 时与 SetReadDeadline 的竞态
+	// 处理 beginClose 方法设置 closeState 时与 SetReadDeadline 的竞态
 	// 先按正常超时续期，再检查关闭状态
 	err := c.ws.SetReadDeadline(time.Now().Add(c.hub.cfg.ReadDeadline))
 	if c.IsClosing() || c.IsSendClosed() {

@@ -94,44 +94,42 @@ func (h *Hub) remove(c *Conn) {
 
 	switch info.mode {
 	case closeGraceful:
-		{
-			close(c.jobs)
+		close(c.jobs)
 
-			workersDone := make(chan struct{})
-			go func() { // 新开协程等待 worker 退出，让监听 worker 执行超时能同时运行
-				c.workers.Wait()
-				close(workersDone)
-			}()
+		workersDone := make(chan struct{})
+		go func() { // 新开协程等待 worker 退出，让监听 worker 执行超时能同时运行
+			c.workers.Wait()
+			close(workersDone)
+		}()
 
-			timer := time.NewTimer(h.cfg.CloseTimeout)
-			defer timer.Stop()
+		timer := time.NewTimer(h.cfg.CloseTimeout)
+		defer timer.Stop()
 
-			select {
-			case <-workersDone: // 正常排空，走优雅路径
-				c.sendClosed.Store(true)
-				h.flushClose(c, info.payload)
-				h.invokeClose(c, false)
-			case <-timer.C: // 超时，走强制关闭路径
-				h.logger().Warn("wskit: graceful close drain timeout, force close", "connID", c.connID, "userID", c.userID, "timeout", h.cfg.CloseTimeout)
+		select {
+		case <-workersDone: // 正常排空，走优雅路径
+			c.sendClosed.Store(true)
+			h.flushClose(c, info.payload)
+			h.invokeClose(c, false)
+		case <-timer.C: // 超时，走强制关闭路径
+			h.logger().Warn("wskit: graceful close drain timeout, force close", "connID", c.connID, "userID", c.userID, "timeout", h.cfg.CloseTimeout)
 
-				c.sendClosed.Store(true)
-				if info.payload != nil {
-					deadline := time.Now().Add(min(h.cfg.WriteDeadline, h.cfg.CloseTimeout))
-					_ = c.ws.WriteControl(websocket.CloseMessage, info.payload, deadline)
-				}
-				// 通知 writePump 立即退出，丢弃 out 中剩余消息
-				close(c.writeStop)
-				_ = c.ws.Close()
-
-				// 等待 writePump 退出
-				<-c.writeDone
-				h.reportAborted(c)
-
-				go func() { // 新开协程继续等待 worker 退出
-					<-workersDone
-					h.invokeClose(c, false)
-				}()
+			c.sendClosed.Store(true)
+			if info.payload != nil {
+				deadline := time.Now().Add(min(h.cfg.WriteDeadline, h.cfg.CloseTimeout))
+				_ = c.ws.WriteControl(websocket.CloseMessage, info.payload, deadline)
 			}
+			// 通知 writePump 立即退出，丢弃 out 中剩余消息
+			close(c.writeStop)
+			_ = c.ws.Close()
+
+			// 等待 writePump 退出
+			<-c.writeDone
+			h.reportAborted(c)
+
+			go func() { // 新开协程继续等待 worker 退出
+				<-workersDone
+				h.invokeClose(c, false)
+			}()
 		}
 	case closeFlush:
 		// 立即拒绝发送并关闭任务队列
@@ -172,9 +170,9 @@ func (h *Hub) flushClose(c *Conn, payload []byte) {
 
 // 调用 OnClose 回调并释放 WaitGroup
 //
-// nowait 是否等待连接的所有 worker 退出，默认等待
-func (h *Hub) invokeClose(c *Conn, nowait ...bool) {
-	if len(nowait) == 0 || nowait[0] {
+// wait 是否等待连接的所有 worker 退出，默认等待
+func (h *Hub) invokeClose(c *Conn, wait ...bool) {
+	if len(wait) == 0 || wait[0] {
 		c.workers.Wait()
 	}
 	h.invoke(c, "OnClose", h.hooks.OnClose)

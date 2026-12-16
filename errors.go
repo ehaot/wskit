@@ -28,7 +28,7 @@ const (
 	CloseCodeRemoved = 4001
 	// CloseCodeRouteMismatch 集群注册表中的归属已被其他连接抢占或记录已过期，本连接连续续期未命中达到阈值后被驱逐
 	CloseCodeRouteMismatch = 4002
-	// CloseCodeSlowConsumer Jobs 队列积压超过上限，服务端主动断开慢消费者
+	// CloseCodeSlowConsumer 消息队列积压超过上限，服务端主动断开慢消费者
 	CloseCodeSlowConsumer = 4003
 )
 
@@ -112,6 +112,5 @@ type opError struct {
 	err error
 }
 
-func (e *opError) Error() string        { return "wskit: " + e.op + ": " + e.err.Error() }
-func (e *opError) Unwrap() error        { return e.err }
-func (e *opError) Is(target error) bool { return errors.Is(e.err, target) }
+func (e *opError) Error() string { return "wskit: " + e.op + ": " + e.err.Error() }
+func (e *opError) Unwrap() error { return e.err }

@@ -121,7 +121,8 @@ func (h *Hub) Upgrade(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	if evicted != nil {
-		h.logger().Info("wskit: evict local duplicate connection", "userID", userID, "slot", c.slot, "oldConnID", evicted.connID, "newConnID", c.connID)
+		h.logger().Info("wskit: evict local duplicate connection",
+			"userID", userID, "clientType", clientType, "tabID", c.tabID, "oldConnID", evicted.connID, "newConnID", c.connID)
 
 		evicted.beginClose(closeFlush, CloseCodeReplaced, "replaced by a newer connection")
 	}

@@ -353,13 +353,13 @@ var (
 // 原子写入 user 索引，返回被顶替的旧 connID
 // 若字段已存在则会覆盖原有值
 func (r *RedisRegistry) registerUser(ctx context.Context, m wskit.ConnMeta) (string, error) {
-	return registerUserScript.Run(ctx, r.cli, []string{r.userKey(m.UserID)}, m.TabID, m.ConnID, int(r.connTTL/time.Second)).Text()
+	return registerUserScript.Run(ctx, r.cli, []string{r.userKey(m.UserID)}, m.SlotKey(), m.ConnID, int(r.connTTL/time.Second)).Text()
 }
 
 // 用户索引槽位丢失时补写回本连接，返回补写后的最终 connID
 // 仅在字段不存在时设置值
 func (r *RedisRegistry) healUserIndex(ctx context.Context, m wskit.ConnMeta) (string, error) {
-	return healUserScript.Run(ctx, r.cli, []string{r.userKey(m.UserID)}, m.TabID, m.ConnID, int(r.connTTL/time.Second)).Text()
+	return healUserScript.Run(ctx, r.cli, []string{r.userKey(m.UserID)}, m.SlotKey(), m.ConnID, int(r.connTTL/time.Second)).Text()
 }
 
 // 删除 conn 键并返回 {userID, slot, nodeID}

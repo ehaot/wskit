@@ -13,7 +13,7 @@ import (
 // 取值约定：
 //   - n > 0   使用该值
 //   - n == 0  使用默认值(零值即「未设置」)
-//   - n == -1 禁用该特性
+//   - n == -1 禁用该特性，仅 [HandlerQueueBytes] 支持；其余字段负值同样回退默认值
 type Config struct {
 	ReadLimit          int64         // 单条消息字节上限，默认 512 KiB，超限则关闭连接
 	PingPeriod         time.Duration // 服务端主动发送 PING 的周期，默认 30s，必须小于 ReadDeadline
