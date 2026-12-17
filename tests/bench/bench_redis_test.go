@@ -333,13 +333,13 @@ func BenchmarkRedisRegistryRenew(b *testing.B) {
 //	go test -run '^$' -bench 'RedisRegistry(Take|RegisterEvict)' ./bench -benchtime=1000x -count=10 -benchmem
 
 // benchWriteOldConn 写入一条“被顶替”的连接元数据，作为不计时的准备步骤
+//
+// 字段布局与 RedisRegistry.Register 保持一致：connID 由 key 名承载，slot 由 clientType/tabId 派生
 func benchWriteOldConn(ctx context.Context, cli redis.UniversalClient, key string, m wskit.ConnMeta) error {
 	return cli.HSet(ctx, key,
-		"connId", m.ConnID,
 		"userId", m.UserID,
 		"clientType", m.ClientType,
 		"tabId", m.TabID,
-		"slot", m.SlotKey(),
 		"nodeId", m.NodeID,
 	).Err()
 }
@@ -407,13 +407,11 @@ func BenchmarkRedisRegistryTakeLua(b *testing.B) {
 			b.Fatal("take_conn 未取到旧连接")
 		}
 		// 与 RedisRegistry.takeConn 相同的字段解析，保证计时包含 Go 侧开销
-		var got wskit.ConnMeta
+		got := wskit.ConnMeta{ConnID: id}
 		for j := 0; j+1 < len(vals); j += 2 {
 			field, _ := vals[j].(string)
-			value, _ := vals[j+1].(string)
+			value := vals[j+1].(string)
 			switch field {
-			case "connId":
-				got.ConnID = value
 			case "userId":
 				got.UserID = value
 			case "clientType":

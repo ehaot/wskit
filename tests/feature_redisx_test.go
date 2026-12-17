@@ -86,6 +86,28 @@ func TestFeatureRedisRegistryLifecycle(t *testing.T) {
 	}
 }
 
+// TestFeatureRedisRegistryEmptySlotUnregister 覆盖不区分客户端类型(ClientType 为空)时空槽位的注销清理
+//
+// 此时 SlotKey() 为空串，注销仍须清理 user 索引里的空槽位，否则脏数据会残留到整个 user key 过期
+func TestFeatureRedisRegistryEmptySlotUnregister(t *testing.T) {
+	cli, prefix := newTestRedis(t)
+	ctx := context.Background()
+	reg := redisx.NewRegistry(cli, redisx.WithKeyPrefix(prefix), redisx.WithConnTTL(5*time.Second))
+
+	uk := prefix + ":user:u1"
+	mustRegister(t, ctx, reg, wskit.ConnMeta{ConnID: "c1", UserID: "u1", NodeID: "n1"})
+	if v, err := cli.HGet(ctx, uk, "").Result(); err != nil || v != "c1" {
+		t.Fatalf("空槽位写入 = %q, err = %v", v, err)
+	}
+
+	if err := reg.Unregister(ctx, "c1"); err != nil {
+		t.Fatalf("Unregister: %v", err)
+	}
+	if n, err := cli.HLen(ctx, uk).Result(); err != nil || n != 0 {
+		t.Fatalf("注销后 user 索引残留 %d 个槽位, err = %v", n, err)
+	}
+}
+
 // TestFeatureRedisRegistryEviction 覆盖同用户同槽位新连接顶替旧连接
 func TestFeatureRedisRegistryEviction(t *testing.T) {
 	cli, prefix := newTestRedis(t)
@@ -428,9 +450,9 @@ func TestFeatureRedisForwarder(t *testing.T) {
 	if err := f1.Close(); err != nil {
 		t.Fatalf("重复 Close: %v", err)
 	}
-	// 关闭后 Subscribe 应为空操作
-	if err := f1.Subscribe(ctx, "node-3", h); err != nil {
-		t.Fatalf("关闭后 Subscribe: %v", err)
+	// 关闭后 Subscribe 必须返回错误，避免调用方误以为订阅成功、消息静默丢弃
+	if err := f1.Subscribe(ctx, "node-3", h); err == nil {
+		t.Fatal("关闭后 Subscribe 应返回错误")
 	}
 	_ = f2.Publish(ctx, "node-3", []byte("closed"))
 	select {

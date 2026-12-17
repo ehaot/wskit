@@ -34,11 +34,9 @@ func (r *RedisRegistry) Register(ctx context.Context, m wskit.ConnMeta) (*wskit.
 
 	pipe := r.cli.Pipeline()
 	pipe.HSet(ctx, ck,
-		"connId", m.ConnID,
 		"userId", m.UserID,
 		"clientType", m.ClientType,
 		"tabId", m.TabID,
-		"slot", m.SlotKey(),
 		"nodeId", m.NodeID,
 	)
 	pipe.Expire(ctx, ck, r.connTTL)
@@ -73,27 +71,19 @@ func (r *RedisRegistry) Register(ctx context.Context, m wskit.ConnMeta) (*wskit.
 
 // Unregister 注销连接
 func (r *RedisRegistry) Unregister(ctx context.Context, connID string) error {
-	res, err := r.unregisterConn(ctx, connID)
+	m, err := r.takeConn(ctx, connID)
 	if err != nil {
-		if errors.Is(err, redis.Nil) {
-			return nil
-		}
 		return err
 	}
-	if len(res) < 3 {
+	if m == nil {
 		return nil
 	}
-
-	userId, _ := res[0].(string)
-	slot, _ := res[1].(string)
-	nodeId, _ := res[2].(string)
-
 	pipe := r.cli.Pipeline()
-	if userId != "" && slot != "" {
-		pipe.Eval(ctx, unregisterUserLua, []string{r.userKey(userId)}, slot, connID)
+	if m.UserID != "" {
+		pipe.Eval(ctx, unregisterUserLua, []string{r.userKey(m.UserID)}, m.SlotKey(), connID)
 	}
-	if nodeId != "" {
-		pipe.SRem(ctx, r.nodeKey(nodeId), connID)
+	if m.NodeID != "" {
+		pipe.SRem(ctx, r.nodeKey(m.NodeID), connID)
 	}
 	if _, err = pipe.Exec(ctx); err != nil {
 		return err
@@ -230,7 +220,7 @@ func (r *RedisRegistry) LookupByConnID(ctx context.Context, connID string) (wski
 		return wskit.ConnMeta{}, false, nil
 	}
 	return wskit.ConnMeta{
-		ConnID:     h["connId"],
+		ConnID:     connID,
 		UserID:     h["userId"],
 		ClientType: h["clientType"],
 		TabID:      h["tabId"],
@@ -248,13 +238,11 @@ func (r *RedisRegistry) takeConn(ctx context.Context, connID string) (*wskit.Con
 		return nil, nil
 	}
 
-	var m wskit.ConnMeta
+	m := wskit.ConnMeta{ConnID: connID}
 	for i := 0; i+1 < len(vals); i += 2 {
 		field, _ := vals[i].(string)
 		value, _ := vals[i+1].(string)
 		switch field {
-		case "connId":
-			m.ConnID = value
 		case "userId":
 			m.UserID = value
 		case "clientType":
@@ -294,7 +282,7 @@ func (r *RedisRegistry) metasByConnIDs(ctx context.Context, connIDs []string) ([
 			continue
 		}
 		out = append(out, wskit.ConnMeta{
-			ConnID:     h["connId"],
+			ConnID:     connIDs[i],
 			UserID:     h["userId"],
 			ClientType: h["clientType"],
 			TabID:      h["tabId"],
@@ -330,9 +318,6 @@ var (
 	//go:embed scripts/register_user.lua
 	registerUserLua string
 
-	//go:embed scripts/unregister_conn.lua
-	unregisterConnLua string
-
 	//go:embed scripts/unregister_user.lua
 	unregisterUserLua string
 
@@ -344,10 +329,9 @@ var (
 )
 
 var (
-	registerUserScript   = redis.NewScript(registerUserLua)
-	unregisterConnScript = redis.NewScript(unregisterConnLua)
-	healUserScript       = redis.NewScript(healUserLua)
-	takeConnScript       = redis.NewScript(takeConnLua)
+	registerUserScript = redis.NewScript(registerUserLua)
+	healUserScript     = redis.NewScript(healUserLua)
+	takeConnScript     = redis.NewScript(takeConnLua)
 )
 
 // 原子写入 user 索引，返回被顶替的旧 connID
@@ -360,9 +344,4 @@ func (r *RedisRegistry) registerUser(ctx context.Context, m wskit.ConnMeta) (str
 // 仅在字段不存在时设置值
 func (r *RedisRegistry) healUserIndex(ctx context.Context, m wskit.ConnMeta) (string, error) {
 	return healUserScript.Run(ctx, r.cli, []string{r.userKey(m.UserID)}, m.SlotKey(), m.ConnID, int(r.connTTL/time.Second)).Text()
-}
-
-// 删除 conn 键并返回 {userID, slot, nodeID}
-func (r *RedisRegistry) unregisterConn(ctx context.Context, connID string) ([]any, error) {
-	return unregisterConnScript.Run(ctx, r.cli, []string{r.connKey(connID)}).Slice()
 }

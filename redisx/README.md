@@ -108,7 +108,7 @@ forwarder := redisx.NewForwarder(client, redisx.WithKeyPrefix("myapp"))
 
 | key | 类型 | 内容 | 作用 |
 |---|---|---|---|
-| `{prefix}:conn:{connID}` | Hash | `connId`、`userId`、`clientType`、`tabId`、`slot`、`nodeId` | 单条连接的位置元数据 |
+| `{prefix}:conn:{connID}` | Hash | `userId`、`clientType`、`tabId`、`nodeId` | 单条连接的位置元数据 |
 | `{prefix}:user:{userID}` | Hash | field 为连接槽位 `slot`，value 为 `connID` | 用户在线连接索引，存储用户所有端/所有 Tab 的连接ID |
 | `{prefix}:node:{nodeID}` | Set | 该节点上的全部 `connID` | 节点连接集合 |
 
@@ -151,7 +151,7 @@ Hub 对 `ok == false` 做去抖：连续未命中达到 `Config.RenewMismatchEvi
 
 ### 注销与索引清理
 
-`Unregister` 通过 `unregister_conn.lua` 原子删除 `conn` 并取回归属信息，再清理：
+`Unregister` 复用 `take_conn.lua` 原子删除 `conn` 并取回全部字段，再清理：
 
 - `user` 索引中的槽位（仅当仍指向本连接，`unregister_user.lua`）
 - `node` 集合中的成员
@@ -164,7 +164,7 @@ Hub 对 `ok == false` 做去抖：连续未命中达到 `Config.RenewMismatchEvi
 - `Publish`：发布到目标节点的私有频道
 - `Broadcast`：发布到全局广播频道，接收端根据 `origin` 跳过自身
 - `Subscribe`：同时订阅本节点私有频道与广播频道，独立 goroutine 消费；重复订阅会先关闭
-  上一次的 PubSub，避免 goroutine 泄漏
+  上一次的 PubSub，避免 goroutine 泄漏；转发器已关闭时返回错误
 - `Unsubscribe` / `Close`：关闭 PubSub，`Close` 幂等
 
 Hub 在 `Hub.Close` 中等待所有连接拆除完成后才调用 `Forwarder.Close()`，避免关闭过程中
@@ -175,8 +175,7 @@ Hub 在 `Hub.Close` 中等待所有连接拆除完成后才调用 `Forwarder.Clo
 | 脚本 | 作用 |
 |---|---|
 | `register_user.lua` | 原子写入用户槽位并返回被顶替的旧 `connID` |
-| `take_conn.lua` | 原子读取并删除旧连接元数据 |
-| `unregister_conn.lua` | 原子删除 `conn` 并返回 `{userID, slot, nodeID}` |
+| `take_conn.lua` | 原子读取并删除连接元数据，注册顶替与注销共用 |
 | `unregister_user.lua` | 仅当槽位仍指向本连接时删除，避免误删新连接 |
 | `heal_user.lua` | 槽位丢失时补写，并恢复 key 的 TTL |
 
