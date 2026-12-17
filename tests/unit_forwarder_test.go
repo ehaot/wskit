@@ -479,6 +479,100 @@ func TestUnitHandleForwarded(t *testing.T) {
 	})
 }
 
+// TestUnitForwardedQueueFullReported 校验接收端转发投递遇到发送队列满时：
+// 聚合错误可通过 errors.Is 识别 ErrSendQueueFull，且同一条 payload 只上报一次
+func TestUnitForwardedQueueFullReported(t *testing.T) {
+	errCh := make(chan error, 4)
+	hub, url, conns, stop := startHubBlockingWriteWithConfig(t,
+		wskit.Config{SendQueueSize: 1},
+		wskit.Hooks{
+			OnConnAuthn: testAuth,
+			OnError:     func(_ *wskit.Conn, err error) { errCh <- err },
+		})
+	defer stop()
+
+	ff := &fakeForwarder{}
+	if err := hub.SetForwarder(ff); err != nil {
+		t.Fatalf("SetForwarder: %v", err)
+	}
+	handler := ff.handlerFn()
+	if handler == nil {
+		t.Fatal("转发器未注册 handler")
+	}
+
+	ws := dialWSQuery(t, url, "uid=u1")
+	defer closeAll([]*websocket.Conn{ws})
+
+	// 让首次写出阻塞，随后占满唯一的发送队列槽位
+	bc := blockFirstWrite(t, hub, conns)
+	defer func() { bc.release <- errors.New("forced write failure") }()
+
+	c := hub.Conns()[0]
+	if err := c.SendText("q1"); err != nil {
+		t.Fatalf("占满发送队列失败: %v", err)
+	}
+
+	handler(encodeFwd(t, fwdPayload{
+		Kind: 0, ConnID: c.ConnID(), MsgType: websocket.TextMessage, Data: []byte("fwd"),
+	}))
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, wskit.ErrSendQueueFull) {
+			t.Fatalf("上报错误 = %v, want ErrSendQueueFull", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待转发投递失败上报超时")
+	}
+
+	// 聚合上报：一条转发 payload 只应产生一次 OnError
+	select {
+	case err := <-errCh:
+		t.Fatalf("同一条转发 payload 重复上报: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+// TestUnitForwardedInvalidMsgType 校验接收端收到非法 msgType 的转发载荷时：
+// 只上报一次 ErrInvalidMessageType，且不向本地连接投递该消息
+func TestUnitForwardedInvalidMsgType(t *testing.T) {
+	errCh := make(chan error, 4)
+	ff := &fakeForwarder{}
+	hub, url, stop := startClusterHubWith(t, wskit.Config{ReadDeadline: 10 * time.Second},
+		"self", newFakeRegistry(), ff, wskit.Hooks{
+			OnConnAuthn: testAuth,
+			OnError:     func(_ *wskit.Conn, err error) { errCh <- err },
+		})
+	defer stop()
+
+	ws := dialWSQuery(t, url, "uid=ua&client=web")
+	defer closeAll([]*websocket.Conn{ws})
+	waitCond(t, 3*time.Second, func() bool { return hub.Count() == 1 })
+
+	c := hub.Conns()[0]
+	ff.handlerFn()(encodeFwd(t, fwdPayload{
+		Kind: 0, ConnID: c.ConnID(), MsgType: websocket.PingMessage, Data: []byte("bad"),
+	}))
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, wskit.ErrInvalidMessageType) {
+			t.Fatalf("上报错误 = %v, want ErrInvalidMessageType", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待非法消息类型上报超时")
+	}
+
+	// 非法载荷不应投递给本地连接
+	expectNoMessage(t, ws, 200*time.Millisecond)
+
+	select {
+	case err := <-errCh:
+		t.Fatalf("非法载荷重复上报: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+}
+
 // TestUnitForwardBatchSize 校验跨节点批量转发按 512 条分片，并传递 publish 错误
 func TestUnitForwardBatchSize(t *testing.T) {
 	const total = 600

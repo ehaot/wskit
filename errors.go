@@ -37,13 +37,14 @@ type errSummary struct {
 	closed    int   // ErrConnClosed 次数
 	queueFull int   // ErrSendQueueFull 次数
 	notFound  int   // ErrConnNotFound 次数
+	invalid   int   // ErrInvalidMessageType 次数
 	other     int   // 其它错误次数(registry / forwarder 等)
 	firstErr  error // 首个非哨兵错误，供 errors.As 解出原始错误
 }
 
 // 无失败返回 nil，否则返回聚合错误
 func (s errSummary) Err() error {
-	if s.closed+s.queueFull+s.notFound+s.other == 0 {
+	if s.closed+s.queueFull+s.notFound+s.invalid+s.other == 0 {
 		return nil
 	}
 	return s
@@ -61,6 +62,9 @@ func (s errSummary) Error() string {
 	}
 	if s.notFound > 0 {
 		fmt.Fprintf(&b, " notFound=%d", s.notFound)
+	}
+	if s.invalid > 0 {
+		fmt.Fprintf(&b, " invalid=%d", s.invalid)
 	}
 	if s.other > 0 {
 		fmt.Fprintf(&b, " other=%d", s.other)
@@ -81,6 +85,8 @@ func (s errSummary) Is(target error) bool {
 		return s.queueFull > 0
 	case ErrConnNotFound:
 		return s.notFound > 0
+	case ErrInvalidMessageType:
+		return s.invalid > 0
 	}
 	return errors.Is(s.firstErr, target)
 }
@@ -98,6 +104,8 @@ func (s *errSummary) add(err error) {
 		s.queueFull++
 	case errors.Is(err, ErrConnNotFound):
 		s.notFound++
+	case errors.Is(err, ErrInvalidMessageType):
+		s.invalid++
 	default:
 		s.other++
 		if s.firstErr == nil {

@@ -104,28 +104,37 @@ func (h *Hub) handleForwarded(payload []byte) {
 		}
 	case fwdKindMessage: // 向本地连接投递消息
 		m := Message{Type: p.MsgType, Data: p.Data}
+		if !m.isDataFrame() {
+			h.reportError(nil, ErrInvalidMessageType, "invalid forwarded message type")
+			return
+		}
+
+		var s errSummary
 		if p.All {
 			if p.Origin == h.nodeID {
 				return
 			}
 			// 广播到本机所有连接
 			h.pool.rangeAll(func(c *Conn) bool {
-				_ = c.Send(m)
+				s.add(c.Send(m))
 				return true
 			})
-			return
-		}
+		} else {
+			if p.ConnID != "" { // 单发
+				if c := h.pool.get(p.ConnID); c != nil {
+					s.add(c.Send(m))
+				}
+			}
 
-		if p.ConnID != "" { // 单发
-			if c := h.pool.get(p.ConnID); c != nil {
-				_ = c.Send(m)
+			for _, id := range p.ConnIDs { // 群发
+				if c := h.pool.get(id); c != nil {
+					s.add(c.Send(m))
+				}
 			}
 		}
 
-		for _, id := range p.ConnIDs { // 群发
-			if c := h.pool.get(id); c != nil {
-				_ = c.Send(m)
-			}
+		if err := s.Err(); err != nil {
+			h.reportError(nil, err, "forwarded message delivery failed")
 		}
 	}
 }
