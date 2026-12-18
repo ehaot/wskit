@@ -138,3 +138,9 @@ func (h *Hub) handleForwarded(payload []byte) {
 		}
 	}
 }
+
+// 判断是否注入非 noop 的转发器
+func (h *Hub) hasForwarder() bool {
+	_, ok := h.forwarder.(noopForwarder)
+	return !ok
+}

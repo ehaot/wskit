@@ -42,16 +42,17 @@ func newPool() *pool {
 func (p *pool) add(c *Conn) (evicted *Conn) {
 	// 先处理用户槽位：先算出被顶替的旧连接
 	if c.userID != "" {
+		slot := ConnMeta{ClientType: c.clientType, TabID: c.tabID}.SlotKey()
 		p.userMu.Lock()
 		m := p.byUser[c.userID]
 		if m == nil {
 			m = make(map[string]*Conn)
 			p.byUser[c.userID] = m
 		}
-		if old := m[c.slot]; old != nil && old != c {
+		if old := m[slot]; old != nil && old != c {
 			evicted = old
 		}
-		m[c.slot] = c
+		m[slot] = c
 		p.userMu.Unlock()
 	}
 
@@ -83,10 +84,11 @@ func (p *pool) remove(c *Conn) {
 	}
 
 	// 再清理用户槽位
+	slot := ConnMeta{ClientType: c.clientType, TabID: c.tabID}.SlotKey()
 	p.userMu.Lock()
 	if m, ok := p.byUser[c.userID]; ok {
-		if cur, ok := m[c.slot]; ok && cur == c {
-			delete(m, c.slot)
+		if cur, ok := m[slot]; ok && cur == c {
+			delete(m, slot)
 			if len(m) == 0 {
 				delete(p.byUser, c.userID)
 			}

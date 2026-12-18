@@ -93,10 +93,10 @@ func (h *Hub) remove(c *Conn) {
 		h.reportError(c, err, "registry unregister failed")
 	}
 
+	close(c.jobs)
+
 	switch info.mode {
 	case closeGraceful:
-		close(c.jobs)
-
 		done := make(chan struct{})
 		go func() { // 新开协程等待已入队消息处理完，让等待与超时监听能同时进行
 			c.pending.Wait()
@@ -133,25 +133,20 @@ func (h *Hub) remove(c *Conn) {
 			}()
 		}
 	case closeFlush:
-		// 立即拒绝发送并关闭任务队列
+		// 立即拒绝发送
 		c.sendClosed.Store(true)
-		close(c.jobs)
 		h.flushClose(c, info.payload)
 		go h.invokeClose(c)
 	default: // closeForced 或 closeNatural
 		c.sendClosed.Store(true)
-		close(c.jobs)
-
 		if info.payload != nil {
 			_ = c.ws.WriteControl(websocket.CloseMessage, info.payload, time.Now().Add(h.cfg.WriteDeadline))
 		}
 		close(c.writeStop)
-
 		// 先关 socket 打断可能卡住的 WriteMessage，再等写协程退出
 		_ = c.ws.Close()
 		<-c.writeDone
 		h.reportAborted(c)
-
 		go h.invokeClose(c)
 	}
 }

@@ -2,6 +2,8 @@ package wskit
 
 import "context"
 
+const multiTabSeparator = "\x1f"
+
 // ConnMeta 描述一条连接在集群中的位置信息
 type ConnMeta struct {
 	ConnID     string // 连接唯一 ID
@@ -84,4 +86,10 @@ func (r *localRegistry) LookupByConnID(_ context.Context, connID string) (ConnMe
 		return ConnMeta{}, false, nil
 	}
 	return c.Meta(), true, nil
+}
+
+// 判断是否单机内置注册表
+func (h *Hub) isLocalRegistry() bool {
+	_, ok := h.registry.(*localRegistry)
+	return ok
 }

@@ -32,6 +32,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -146,10 +147,16 @@ func newDialer() *websocket.Dialer {
 // startHub 启动一个 wskit Hub 的 httptest 服务
 //
 // BENCH_SEND_QUEUE 可覆盖 SendQueueSize，用于验证发送队列深度对突发的影响
+// BENCH_HANDLER_QUEUE_BYTES 可覆盖 HandlerQueueBytes（支持 -1 禁用），用于对比字节上限开关对吞吐的影响
 func startHub(tb testing.TB, cfg wskit.Config, hooks wskit.Hooks) (*wskit.Hub, string, func()) {
 	tb.Helper()
 	if v := envInt("BENCH_SEND_QUEUE", 0); v > 0 {
 		cfg.SendQueueSize = v
+	}
+	if v := os.Getenv("BENCH_HANDLER_QUEUE_BYTES"); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			cfg.HandlerQueueBytes = n
+		}
 	}
 	hub := wskit.NewWithConfig(cfg)
 	hub.SetHooks(hooks)

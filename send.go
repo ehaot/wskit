@@ -76,7 +76,7 @@ func (h *Hub) SendConn(connID string, m Message) error {
 //
 // 开启多 tab 时该客户端可能同时存在多条连接(每个标签页一条)，全部都会收到
 func (h *Hub) SendUserClient(userID, clientType string, m Message) error {
-	if _, ok := h.registry.(*localRegistry); ok {
+	if h.isLocalRegistry() {
 		conns := h.pool.getByUserClient(userID, clientType)
 		return h.sendLocalConns(conns, m)
 	}
@@ -103,7 +103,7 @@ func (h *Hub) SendUserClient(userID, clientType string, m Message) error {
 
 // SendUser 向某用户的所有在线端发送消息(多端同时在线时都会收到)
 func (h *Hub) SendUser(userID string, m Message) error {
-	if _, ok := h.registry.(*localRegistry); ok {
+	if h.isLocalRegistry() {
 		conns := h.pool.getByUser(userID)
 		return h.sendLocalConns(conns, m)
 	}
@@ -157,7 +157,7 @@ func (h *Hub) SendMultiConn(connIDs []string, m Message) error {
 // SendMultiUser 向多个用户的所有在线端发送消息
 func (h *Hub) SendMultiUser(userIDs []string, m Message) error {
 	var s errSummary
-	if _, ok := h.registry.(*localRegistry); ok {
+	if h.isLocalRegistry() {
 		for _, uid := range userIDs {
 			conns := h.pool.getByUser(uid)
 			if len(conns) == 0 {
@@ -229,7 +229,7 @@ func (h *Hub) SendAll(m Message) error {
 	})
 
 	// 单机模式无需编码与跨节点广播，避免无谓的序列化分配
-	if _, noop := h.forwarder.(noopForwarder); noop {
+	if !h.hasForwarder() {
 		return s.Err()
 	}
 

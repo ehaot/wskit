@@ -29,13 +29,12 @@ type Hub struct {
 	tabID      func(*http.Request) string // 解析浏览器标签页 ID，仅对开启多 tab 的客户端调用
 	clientType func(*http.Request) string // 解析客户端类型
 
-	registry            IConnRegistry // 集群模式下连接的注册表
-	forwarder           IForwarder    // 集群模式下消息的转发器
-	forwarderSubscribed bool          // 是否已向集群消息转发器完成订阅
+	registry  IConnRegistry // 集群模式下连接的注册表
+	forwarder IForwarder    // 集群模式下消息的转发器
 
 	closed bool // 表示 Hub 已关闭
 	mu     sync.RWMutex
-	wg     sync.WaitGroup
+	wg     sync.WaitGroup // 确保连接的完整生命周期，供 Hub.Close 等待全部拆除完成
 }
 
 // New 按默认配置创建 Hub 实例
@@ -238,19 +237,20 @@ func (h *Hub) reportError(c *Conn, err error, op ...string) {
 	if err == nil {
 		return
 	}
-	fn := h.hooks.OnError
-	if fn == nil { // 未配置 OnError 时自行构造日志打印函数
-		fn = func(c *Conn, err error) {
-			if c == nil {
-				h.logger().Error(err.Error(), "nodeID", h.nodeID)
-				return
-			}
-			h.logger().Error(err.Error(), "connID", c.connID, "userID", c.userID, "slot", c.slot)
-		}
-	}
 	if len(op) > 0 && op[0] != "" {
 		err = &opError{op: op[0], err: err}
 	}
+
+	fn := h.hooks.OnError
+	if fn == nil {
+		if c == nil {
+			h.logger().Error(err.Error(), "nodeID", h.nodeID)
+			return
+		}
+		h.logger().Error(err.Error(), "connID", c.connID, "userID", c.userID, "clientType", c.clientType, "tabID", c.tabID)
+		return
+	}
+
 	defer h.recoverHook(c, "OnError", false)
 	fn(c, err)
 }

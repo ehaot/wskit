@@ -11,8 +11,6 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const multiTabSeparator = "\x1f"
-
 // 所有连接共享的心跳响应内容，只读，禁止修改
 var pongPayload = []byte("PONG")
 
@@ -34,7 +32,6 @@ type Conn struct {
 	userID     string
 	clientType string
 	tabID      string
-	slot       string // 同一用户下的唯一槽位键
 
 	ws  *websocket.Conn
 	hub *Hub
@@ -45,14 +42,13 @@ type Conn struct {
 	queuedBytes atomic.Int64   // 记录 jobs 中尚未处理的消息累计字节数，用于按字节上限判定慢消费者，上限为 [Config.HandlerQueueBytes]
 	active      atomic.Int32   // 已占用的全局 worker 数，上限为 [Config.HandlerConcurrency]
 
-	closeState atomic.Pointer[closeInfo] // 关闭状态，nil 表示未关闭
 	sendClosed atomic.Bool               // 表示是否仍允许向客户端发送消息
+	closeState atomic.Pointer[closeInfo] // 关闭状态，nil 表示未关闭
 	writeStop  chan struct{}             // 用于通知 writePump 立即退出
 	writeDone  chan struct{}             // writePump 退出后关闭，表示写侧已结束
 	writeFail  *writeFailure             // 首个写失败的业务消息
 
-	renewMiss int      // 连续续期未命中次数
-	keys      sync.Map // 连接级自定义数据
+	keys sync.Map // 连接级自定义数据
 }
 
 func newConn(h *Hub, ws *websocket.Conn, r *http.Request, userID, clientType string) *Conn {
@@ -68,12 +64,9 @@ func newConn(h *Hub, ws *websocket.Conn, r *http.Request, userID, clientType str
 		writeDone:  make(chan struct{}),
 	}
 
-	// 计算连接槽位
-	c.slot = c.clientType
-	if h.cfg.enabledMultiTab(c.clientType) {
-		if c.tabID = h.tabID(r); c.tabID != "" {
-			c.slot = c.clientType + multiTabSeparator + c.tabID
-		}
+	// 开启多 tab 时解析标签页 ID
+	if h.cfg.enabledMultiTab(clientType) {
+		c.tabID = h.tabID(r)
 	}
 
 	return c
@@ -165,6 +158,7 @@ func (c *Conn) writePump() {
 	defer ticker.Stop()
 	defer close(c.writeDone)
 
+	renewMiss := 0 // 连续续期未命中次数
 	for {
 		select {
 		case m := <-c.out: // 写消息的 channel
@@ -192,12 +186,12 @@ func (c *Conn) writePump() {
 			case err != nil: // 与注册表通信失败，本次无法判定，既不清零计数也不驱逐，避免瞬时抖动导致误踢
 				c.hub.logger().Warn("wskit: registry renew failed, keep connection", "err", err, "connID", c.connID, "userID", c.userID)
 			case ok: // 仍归本连接，清零连续未命中计数
-				c.renewMiss = 0
+				renewMiss = 0
 			default:
-				c.renewMiss++
-				if n := c.hub.cfg.RenewMismatchEvictAfter; n > 0 && c.renewMiss >= n {
+				renewMiss++
+				if n := c.hub.cfg.RenewMismatchEvictAfter; n > 0 && renewMiss >= n {
 					c.hub.logger().Info("wskit: evict zombie connection after renew misses",
-						"connID", c.connID, "userID", c.userID, "clientType", c.clientType, "misses", c.renewMiss)
+						"connID", c.connID, "userID", c.userID, "clientType", c.clientType, "misses", renewMiss)
 
 					if !c.beginClose(closeForced, CloseCodeRouteMismatch, "replaced by a newer connection") {
 						continue // 已有其它路径发起关闭，写侧继续为其服务

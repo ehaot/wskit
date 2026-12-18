@@ -81,7 +81,7 @@ func (c Config) resolve() setting {
 		s.RenewMismatchEvictAfter = c.RenewMismatchEvictAfter
 	}
 	if c.WorkerCount > 0 {
-		s.WorkerCount = c.WorkerCount
+		s.WorkerCount = max(c.WorkerCount, 2*s.HandlerConcurrency, 64)
 	}
 
 	switch {
@@ -237,7 +237,7 @@ func (h *Hub) SetNodeID(id string) error {
 	if n := h.pool.size(); n > 0 {
 		return &opError{op: "set node id failed", err: fmt.Errorf("node id locked by %d live connections", n)}
 	}
-	if !h.forwarderSubscribed {
+	if !h.hasForwarder() {
 		h.nodeID = id
 		return nil
 	}
@@ -275,7 +275,6 @@ func (h *Hub) SetForwarder(f IForwarder) error {
 		return &opError{op: "forwarder subscribe failed", err: err}
 	}
 	h.forwarder = f
-	h.forwarderSubscribed = true
 	return nil
 }
 
