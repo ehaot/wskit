@@ -2,8 +2,7 @@
 
 基于 [gorilla/websocket](https://github.com/gorilla/websocket) 的 WebSocket 工具库。
 
-`wskit` 只负责 WebSocket 本身：握手升级、连接池、心跳、消息路由与发送。监听端口交给
-`net/http`、gin 等上层框架，单机与集群模式的差异通过接口注入表达。
+`wskit` 只负责 WebSocket 本身：握手升级、连接池、心跳、消息路由与发送。监听端口交给 `net/http`、gin 等上层框架，单机与集群模式的差异通过接口注入表达。
 
 ## 特性
 
@@ -124,6 +123,7 @@ ws.send("PING");
 ### 多端与多 Tab
 
 默认不区分客户端类型（`ClientType` 恒为空），同一用户只保留一条连接，新连接会顶掉旧连接。
+
 需要 web / app 同时在线时，先注入客户端类型解析函数：
 
 ```go
@@ -156,8 +156,7 @@ const ws = new WebSocket(`ws://localhost:8080/ws?uid=u1&client=web&tab=${tabId}`
 
 ### 集群模式
 
-集群模式下，连接位置统一存入注册表，跨节点消息通过转发器投递。可以选用内置的 Redis 实现，
-也可以自行实现两个接口对接 PostgreSQL、NATS、MQ 等基础设施。
+集群模式下，连接位置统一存入注册表，跨节点消息通过转发器投递。可以选用内置的 Redis 实现，也可以自行实现两个接口对接 PostgreSQL、NATS、MQ 等基础设施。
 
 ```go
 client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:6379"})
@@ -199,8 +198,7 @@ type IForwarder interface {
 
 - 连接建立时调用 `Register`，若槽位已被其它节点上的连接占用，则向该节点发送 kick
 - `SetForwarder` 会立即订阅当前节点频道，订阅失败时返回错误；已有连接存活时 `SetNodeID` 返回错误且节点 ID 不变
-- 每个 `PingPeriod` 调用一次 `Renew`：`err != nil` 视为通信失败不驱逐；`ok` 表示续期成功；
-  `!ok` 表示已被顶替或记录过期，连续达到 `Config.RenewMismatchEvictAfter` 次后关闭连接
+- 每个 `PingPeriod` 调用一次 `Renew`：`err != nil` 视为通信失败不驱逐；`ok` 表示续期成功；`!ok` 表示已被顶替或记录过期，连续达到 `Config.RenewMismatchEvictAfter` 次后关闭连接
 - 发送时先查本机连接池，未命中再查注册表定位节点，再通过转发器转发
 - `SendAll` 先投递本机，再广播到其它节点
 
@@ -237,13 +235,16 @@ type IForwarder interface {
 | `hub.SendFilter(msg, pred)` | 仅向本机满足条件的连接发送 |
 | `hub.SendAll(msg)` | 向集群全部连接广播 |
 
-单条发送失败时返回 `ErrSendQueueFull` / `ErrConnClosed` / `ErrConnNotFound` 等哨兵错误；
-批量发送返回聚合错误，仍可用 `errors.Is` 判断上述哨兵错误，用 `errors.As` 取出底层原始错误。
+单条发送失败时返回 `ErrSendQueueFull` / `ErrConnClosed` / `ErrConnNotFound` 等哨兵错误；批量发送返回聚合错误，可用 `errors.Is` 判断上述哨兵错误，用 `errors.As` 取出底层原始错误。
 
-`Send` 返回 nil 只代表消息已进入发送队列，**不代表已经写出或客户端已收到**。连接拆除时仍未
-写出的消息会通过 `OnSendAborted` 一次性交回业务：`failed` 是写失败的那条（可能已部分写出，
-重发有重复风险），`dropped` 是队列中从未尝试写的消息（确定没有写出）。框架不保证送达，
-需要可靠投递时请业务侧按 `msgID` 做 ACK 与去重后重发。
+`Send` 返回 nil 只代表消息已进入发送队列，**不代表已经写出或客户端已收到**。
+
+连接拆除时仍未写出的消息会通过 `OnSendAborted` 一次性交回业务：
+
+- `failed` 是写失败的那条（可能已部分写出，重发有重复风险）
+- `dropped` 是队列中从未尝试写的消息（确定没写出）
+
+框架不保证送达，需要可靠投递时请业务侧按 `msgID` 做 ACK 与去重后重发。
 
 ### Conn
 
@@ -264,8 +265,7 @@ type IForwarder interface {
 
 ### Context
 
-`Context` 内嵌 `*Conn`，只在当前 handler 同步执行期间有效，不要在 handler 返回后或子
-goroutine 中持有。`Data()` 返回的字节直接引用帧缓冲，禁止修改。
+`Context` 内嵌 `*Conn`，只在当前 handler 同步执行期间有效，不要在 handler 返回后或子goroutine 中持有。`Data()` 返回的字节直接引用帧缓冲，禁止修改。
 
 | 方法 | 说明 |
 |---|---|
@@ -311,6 +311,7 @@ hub := wskit.NewWithConfig(wskit.Config{
 | `RenewMismatchEvictAfter` | 4 | 集群连接连续续期未命中多少次后驱逐，小于 1 回退默认值 |
 
 `PingPeriod` 小于 1s 时回退 30s；`PingPeriod >= ReadDeadline` 时自动调整为 `ReadDeadline / 2`。
+
 `HandlerQueueBytes` 若小于 `ReadLimit`，会被抬升到 `ReadLimit`。
 
 日志、回调、请求解析函数与集群依赖无法用字面量表达，通过 Setter 注入：
@@ -328,8 +329,7 @@ hub := wskit.NewWithConfig(wskit.Config{
 
 所有 `SetXxx` 必须在开始并发调用 `Upgrade` 之前完成，Hub 不为这些字段加锁。
 
-传输层参数（读缓冲区、写缓冲区、`CheckOrigin`、压缩等）直接配置公开字段 `hub.Upgrader`，
-升级前修改即可。
+传输层参数（读缓冲区、写缓冲区、`CheckOrigin`、压缩等）直接配置公开字段 `hub.Upgrader`，升级前修改即可。
 
 ## 心跳与读超时
 
@@ -341,8 +341,7 @@ hub := wskit.NewWithConfig(wskit.Config{
 
 ## 慢消费者与关闭行为
 
-每条连接有独立的发送队列与处理队列。读协程不等待业务处理，所以 handler 慢不会阻塞心跳，
-但队列积压超过 `HandlerQueueSize` 或 `HandlerQueueBytes` 时，该连接会被按慢消费者关闭（4003）。
+每条连接有独立的发送队列与处理队列。读协程不等待业务处理，所以 handler 慢不会阻塞心跳，但队列积压超过 `HandlerQueueSize` 或 `HandlerQueueBytes` 时，该连接会被按慢消费者关闭（4003）。
 
 关闭流程按场景区分：
 
@@ -353,13 +352,11 @@ hub := wskit.NewWithConfig(wskit.Config{
 | 慢消费者、续期未命中驱逐 | 直接写关闭帧并丢弃积压消息 |
 | 读错误、客户端主动断开 | 不写关闭帧，直接释放连接 |
 
-`CloseTimeout` 约束优雅关闭等待 jobs 的上限，超时后转为强制关闭。`OnClose` 会在该连接的
-所有 handler 执行完毕后触发。
+`CloseTimeout` 约束优雅关闭等待 jobs 的上限，超时后转为强制关闭。`OnClose` 会在该连接的所有 handler 执行完毕后触发。
 
-优雅关闭会排空发送队列，不会触发 `OnSendAborted`；强制关闭、慢消费者、续期未命中、读写失败
-等路径丢弃发送队列时，会先通过 `OnSendAborted` 交回未写出的消息，再触发 `OnClose`。
-回调执行时连接已移出连接池并拒绝发送，禁止在回调中调用 `Conn.Send` 或 `Hub.SendConn`，
-重发应交给业务存储与后续补发链路。
+优雅关闭会排空发送队列，不会触发 `OnSendAborted`；强制关闭、慢消费者、续期未命中、读写失败等路径丢弃发送队列时，会先通过 `OnSendAborted` 交回未写出的消息，再触发 `OnClose`。
+
+回调执行时连接已移出连接池并拒绝发送，禁止在回调中调用 `Conn.Send` 或 `Hub.SendConn`，重发应交给业务存储与后续补发链路。
 
 ## 关闭码
 
@@ -389,9 +386,9 @@ hub := wskit.NewWithConfig(wskit.Config{
 | `OnError(*Conn, error)` | 错误上报入口：读写错误、handler / 回调 panic、集群注册/注销/转发失败、慢消费者断开；Hub 级错误时 Conn 为 nil |
 | `OnSendAborted(*Conn, *Message, []Message, error)` | 连接拆除时仍有未写出的出站消息；失败消息可能已部分写出，队列消息确定未写出 |
 
-`OnConnect` 中如需使用握手请求信息（Header、Cookie、URL 参数），应当场取出并通过
-`Conn.Set` 保存；回调返回后不要继续持有 `*http.Request`，也不要读取 `r.Body`。
-回调与路由 handler 由每连接的 worker 组并发执行，同一连接的多条消息不保证顺序。
+`OnConnect` 中如需使用握手请求信息（Header、Cookie、URL 参数），应当场取出并通过`Conn.Set` 保存；回调返回后不要继续持有 `*http.Request`，也不要读取 `r.Body`。
+
+回调与路由 handler 由全局 worker 组并发执行，同一连接的多条消息不保证顺序。
 
 ## 日志
 
@@ -462,6 +459,13 @@ WSKIT_BENCH_REDIS_ADDR=127.0.0.1:6379 go test ./bench -bench Redis -benchtime=1x
 ```
 
 每个用例使用独立的 key 前缀，结束后自动清理，不会污染已有数据。
+
+## 待优化 / TODO
+
+- out 队列、jobs 队列按需增长：改为链表或环形结构按需扩容，空闲连接接近零占用
+- 写路径 syscall 数：用 net.Buffers(writev) + 自组帧批量写出
+- router 是裸 map 无并发保护：修改为  atomic.Pointer 支持运行期注册路由，允许运行期 Handle 注册与分发并发
+
 
 ## 目录结构
 
