@@ -292,6 +292,7 @@ hub := wskit.NewWithConfig(wskit.Config{
     PingPeriod:        20 * time.Second,
     ReadDeadline:      60 * time.Second,
     HandlerConcurrency: 4,
+    WorkerCount:        1024,
 })
 ```
 
@@ -305,7 +306,8 @@ hub := wskit.NewWithConfig(wskit.Config{
 | `SendQueueSize` | 256 | 每连接发送队列长度 |
 | `HandlerQueueSize` | 64 | 每连接待处理消息条数上限 |
 | `HandlerQueueBytes` | 4 MiB | 每连接待处理消息累计字节上限，`-1` 表示只按条数限制 |
-| `HandlerConcurrency` | 2 | 每连接并发消费 handler 的 worker 数，最大 64 |
+| `HandlerConcurrency` | 2 | 单连接最大并发消费 handler 槽位数，最大 64 |
+| `WorkerCount` | 1024 | Hub 全局 worker 池协程数量，建议按峰值消息速率 × 平均 handler 耗时配置 |
 | `RenewMismatchEvictAfter` | 4 | 集群连接连续续期未命中多少次后驱逐，小于 1 回退默认值 |
 
 `PingPeriod` 小于 1s 时回退 30s；`PingPeriod >= ReadDeadline` 时自动调整为

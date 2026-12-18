@@ -63,6 +63,7 @@ func (h *Hub) Close(ctx context.Context) error {
 	done := make(chan struct{})
 	go func() {
 		h.wg.Wait() // 等待所有连接完成拆除后再关闭转发器，避免写协程向已关闭的转发器续期
+		h.workers.close()
 		_ = h.forwarder.Close()
 		close(done)
 	}()
@@ -96,17 +97,17 @@ func (h *Hub) remove(c *Conn) {
 	case closeGraceful:
 		close(c.jobs)
 
-		workersDone := make(chan struct{})
-		go func() { // 新开协程等待 worker 退出，让监听 worker 执行超时能同时运行
-			c.workers.Wait()
-			close(workersDone)
+		done := make(chan struct{})
+		go func() { // 新开协程等待已入队消息处理完，让等待与超时监听能同时进行
+			c.pending.Wait()
+			close(done)
 		}()
 
 		timer := time.NewTimer(h.cfg.CloseTimeout)
 		defer timer.Stop()
 
 		select {
-		case <-workersDone: // 正常排空，走优雅路径
+		case <-done: // 正常排空，走优雅路径
 			c.sendClosed.Store(true)
 			h.flushClose(c, info.payload)
 			h.invokeClose(c, false)
@@ -126,8 +127,8 @@ func (h *Hub) remove(c *Conn) {
 			<-c.writeDone
 			h.reportAborted(c)
 
-			go func() { // 新开协程继续等待 worker 退出
-				<-workersDone
+			go func() { // 新开协程继续等待已入队消息处理完
+				<-done
 				h.invokeClose(c, false)
 			}()
 		}
@@ -170,10 +171,10 @@ func (h *Hub) flushClose(c *Conn, payload []byte) {
 
 // 调用 OnClose 回调并释放 WaitGroup
 //
-// wait 是否等待连接的所有 worker 退出，默认等待
+// wait 是否等待连接所有已入队消息处理完，默认等待
 func (h *Hub) invokeClose(c *Conn, wait ...bool) {
 	if len(wait) == 0 || wait[0] {
-		c.workers.Wait()
+		c.pending.Wait()
 	}
 	h.invoke(c, "OnClose", h.hooks.OnClose)
 	h.wg.Done()

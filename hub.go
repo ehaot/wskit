@@ -22,8 +22,9 @@ type Hub struct {
 
 	Upgrader *websocket.Upgrader
 
-	pool    *pool     // 本机 websocket 连接池
-	ctxPool sync.Pool // 路由上下文对象池
+	pool    *pool       // 本机 websocket 连接池
+	workers *workerPool // 全局 worker 池
+	ctxPool sync.Pool   // 路由上下文对象池
 
 	tabID      func(*http.Request) string // 解析浏览器标签页 ID，仅对开启多 tab 的客户端调用
 	clientType func(*http.Request) string // 解析客户端类型
@@ -65,6 +66,7 @@ func NewWithConfig(cfg Config) *Hub {
 	}
 
 	h.registry = &localRegistry{hub: h}
+	h.workers = newWorkerPool(s.WorkerCount)
 	return h
 }
 
@@ -150,11 +152,6 @@ func (h *Hub) Upgrade(w http.ResponseWriter, r *http.Request) error {
 	// 连接建立后、开始读取消息前执行 OnConnect 回调
 	h.invokeConnect(c, r)
 
-	// 启动本连接的 worker 组，消费 jobs 队列消息
-	c.workers.Add(h.cfg.HandlerConcurrency)
-	for i := 0; i < h.cfg.HandlerConcurrency; i++ {
-		go c.runWorker()
-	}
 	go c.readPump()
 
 	started = true
