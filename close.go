@@ -153,10 +153,8 @@ func (h *Hub) remove(c *Conn) {
 
 // 把关闭帧投递给写协程，并上报未写出的消息
 func (h *Hub) flushClose(c *Conn, payload []byte) {
-	select {
-	case c.out <- Message{Type: websocket.CloseMessage, Data: payload}:
-	case <-c.writeDone: // 防止写协程已退出时仍向 out 发送消息造成永久阻塞
-	}
+	// 强制入队，忽略发送队列上限，保证关闭帧排在已入队消息之后
+	c.out.pushForce(Message{Type: websocket.CloseMessage, Data: payload})
 
 	// 等 writePump 把关闭帧真正写出后再释放 socket，避免把关闭帧截断
 	<-c.writeDone
@@ -185,17 +183,11 @@ func (h *Hub) reportAborted(c *Conn) {
 	c.writeFail = nil
 
 	var dropped []Message
-	if n := len(c.out); n > 0 {
+	if n := c.out.len(); n > 0 {
 		dropped = make([]Message, 0, n)
-	drain:
-		for {
-			select {
-			case m := <-c.out:
-				if m.isDataFrame() {
-					dropped = append(dropped, m)
-				}
-			default:
-				break drain
+		for _, m := range c.out.popAll() {
+			if m.isDataFrame() {
+				dropped = append(dropped, m)
 			}
 		}
 	}

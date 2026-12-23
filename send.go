@@ -14,13 +14,11 @@ func (c *Conn) Send(m Message) error {
 	if c.sendClosed.Load() {
 		return ErrConnClosed
 	}
-	select {
 	// 与拆除存在极窄竞态：若入队正好落在连接关闭清理时排空 out 之后，本条消息会静默丢失
-	case c.out <- m:
-		return nil
-	default:
+	if !c.out.tryPush(m) {
 		return ErrSendQueueFull
 	}
+	return nil
 }
 
 // SendText 发送文本消息

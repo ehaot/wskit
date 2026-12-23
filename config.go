@@ -20,7 +20,7 @@ type Config struct {
 	ReadDeadline       time.Duration // 单次读超时/网络断开检测，默认 60s，此时间内未收到任何帧则关闭连接
 	WriteDeadline      time.Duration // 单次写操作的超时时间，默认 10s
 	CloseTimeout       time.Duration // 优雅关闭时等待 jobs 队列排空的最长时间，默认 10s，超时后降级为强制关闭
-	SendQueueSize      int           // 每条连接的发送队列长度，默认 256
+	SendQueueSize      int           // 每条连接的发送队列最大长度，默认 256，按需增长至该上限
 	HandlerQueueSize   int           // 每条连接的待处理消息队列长度，默认 64
 	HandlerQueueBytes  int64         // 每条连接待处理消息的累计字节上限，默认 4 MiB，-1 表示禁用字节上限(只按条数限制)
 	HandlerConcurrency int           // 单连接最大并发消费队列的 worker 数量，默认 2，最大 64

@@ -36,7 +36,7 @@ type Conn struct {
 	ws  *websocket.Conn
 	hub *Hub
 
-	out         chan Message   // 待写出的消息队列，容量取自 [Config.SendQueueSize]
+	out         queue[Message] // 待写出的消息队列，上限取自 [Config.SendQueueSize]
 	jobs        chan job       // 待处理的客户端消息队列，容量取自 [Config.HandlerQueueSize]
 	pending     sync.WaitGroup // 排队中 + 执行中的待处理消息计数，用于关闭排空
 	queuedBytes atomic.Int64   // 记录 jobs 中尚未处理的消息累计字节数，用于按字节上限判定慢消费者，上限为 [Config.HandlerQueueBytes]
@@ -58,11 +58,11 @@ func newConn(h *Hub, ws *websocket.Conn, r *http.Request, userID, clientType str
 		clientType: clientType,
 		hub:        h,
 		ws:         ws,
-		out:        make(chan Message, h.cfg.SendQueueSize),
 		jobs:       make(chan job, h.cfg.HandlerQueueSize),
 		writeStop:  make(chan struct{}),
 		writeDone:  make(chan struct{}),
 	}
+	c.out.init(h.cfg.SendQueueSize, 0)
 
 	// 开启多 tab 时解析标签页 ID
 	if h.cfg.enabledMultiTab(clientType) {
@@ -161,7 +161,11 @@ func (c *Conn) writePump() {
 	renewMiss := 0 // 连续续期未命中次数
 	for {
 		select {
-		case m := <-c.out: // 写消息的 channel
+		case <-c.out.ready(): // 写消息的 channel
+			m, ok := c.out.tryPop()
+			if !ok {
+				continue
+			}
 			_ = c.ws.SetWriteDeadline(time.Now().Add(c.hub.cfg.WriteDeadline))
 			if err := c.ws.WriteMessage(m.Type, m.Data); err != nil {
 				if m.isDataFrame() { // 只记录业务帧，关闭帧写失败不算业务消息
