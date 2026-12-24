@@ -93,8 +93,6 @@ func (h *Hub) remove(c *Conn) {
 		h.reportError(c, err, "registry unregister failed")
 	}
 
-	close(c.jobs)
-
 	switch info.mode {
 	case closeGraceful:
 		done := make(chan struct{})

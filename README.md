@@ -304,9 +304,9 @@ hub := wskit.NewWithConfig(wskit.Config{
 | `WriteDeadline` | 10s | 单次写超时 |
 | `CloseTimeout` | 10s | 优雅关闭等待 jobs 排空的上限，超时降级为强制关闭 |
 | `SendQueueSize` | 256 | 每连接发送队列最大长度，按需增长至该上限 |
-| `HandlerQueueSize` | 64 | 每连接待处理消息条数上限 |
+| `HandlerQueueSize` | 256 | 每连接待处理消息队列最大长度，按需增长至该上限 |
 | `HandlerQueueBytes` | 4 MiB | 每连接待处理消息累计字节上限，`-1` 表示只按条数限制 |
-| `HandlerConcurrency` | 2 | 单连接最大并发消费 handler 槽位数，最大 64 |
+| `HandlerConcurrency` | 2 | 每连接最大并发消费 handler 槽位数，最大 64 |
 | `WorkerCount` | 1024 | Hub 全局 worker 池协程数量，低于 `max(2*HandlerConcurrency, 64)` 时按该下限取值 |
 | `RenewMismatchEvictAfter` | 4 | 集群连接连续续期未命中多少次后驱逐，小于 1 回退默认值 |
 
@@ -462,8 +462,7 @@ WSKIT_BENCH_REDIS_ADDR=127.0.0.1:6379 go test ./bench -bench Redis -benchtime=1x
 
 ## 待优化 / TODO
 
-- jobs 队列按需增长：当前使用原生 channel，后续迁移到通用 `queue[T]`
-- worker 池就绪队列迁移到通用 `queue[T]`：替换现有互斥锁加条件变量实现
+- worker 池就绪队列迁移到通用 `queue[T]`：替换现有互斥量加条件变量实现
 - 写路径 syscall 数：用 net.Buffers(writev) + 自组帧批量写出
 - router 是裸 map 无并发保护：修改为  atomic.Pointer 支持运行期注册路由，允许运行期 Handle 注册与分发并发
 

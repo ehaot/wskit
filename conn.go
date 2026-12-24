@@ -37,7 +37,7 @@ type Conn struct {
 	hub *Hub
 
 	out         queue[Message] // 待写出的消息队列，上限取自 [Config.SendQueueSize]
-	jobs        chan job       // 待处理的客户端消息队列，容量取自 [Config.HandlerQueueSize]
+	jobs        queue[job]     // 待处理的客户端消息队列，上限取自 [Config.HandlerQueueSize]
 	pending     sync.WaitGroup // 排队中 + 执行中的待处理消息计数，用于关闭排空
 	queuedBytes atomic.Int64   // 记录 jobs 中尚未处理的消息累计字节数，用于按字节上限判定慢消费者，上限为 [Config.HandlerQueueBytes]
 	active      atomic.Int32   // 已占用的全局 worker 数，上限为 [Config.HandlerConcurrency]
@@ -58,11 +58,12 @@ func newConn(h *Hub, ws *websocket.Conn, r *http.Request, userID, clientType str
 		clientType: clientType,
 		hub:        h,
 		ws:         ws,
-		jobs:       make(chan job, h.cfg.HandlerQueueSize),
 		writeStop:  make(chan struct{}),
 		writeDone:  make(chan struct{}),
 	}
 	c.out.init(h.cfg.SendQueueSize, 0)
+	c.out.enableNotify()
+	c.jobs.init(h.cfg.HandlerQueueSize, 0)
 
 	// 开启多 tab 时解析标签页 ID
 	if h.cfg.enabledMultiTab(clientType) {
@@ -275,28 +276,26 @@ func (c *Conn) enqueue(j job) bool {
 	}
 
 	c.pending.Add(1)
-	select {
-	case c.jobs <- j:
+	if c.jobs.tryPush(j) {
 		// 尝试为连接申请全局消费槽位，并将连接推入 worker 池就绪队列
 		if c.tryAcquireSlot() {
 			// 占槽后复查，避免消息已被其他 worker 取走时仍推送空任务
-			if len(c.jobs) > 0 {
+			if c.jobs.hasItems() {
 				c.hub.workers.push(c)
 			} else {
 				c.active.Add(-1)
 			}
 		}
 		return true
-	default:
-		c.pending.Done()
-		if limit > 0 {
-			c.queuedBytes.Add(-size)
-		}
-		if c.beginClose(closeForced, CloseCodeSlowConsumer, "queue-full") {
-			c.hub.reportError(c, ErrSlowConsumer, "queue-full close slow connection")
-		}
-		return false
 	}
+	c.pending.Done()
+	if limit > 0 {
+		c.queuedBytes.Add(-size)
+	}
+	if c.beginClose(closeForced, CloseCodeSlowConsumer, "queue-full") {
+		c.hub.reportError(c, ErrSlowConsumer, "queue-full close slow connection")
+	}
+	return false
 }
 
 // 尝试为连接申请全局消费槽位
@@ -318,25 +317,21 @@ func (c *Conn) tryAcquireSlot() bool {
 func (c *Conn) consumeJobs() {
 	limit := c.hub.cfg.HandlerQueueBytes
 	for {
-		select {
-		case j, ok := <-c.jobs:
-			if !ok {
-				c.active.Add(-1)
-				return
-			}
+		j, ok := c.jobs.tryPop()
+		if ok {
 			if limit > 0 { // 出队即释放该消息占用的字节额度
 				c.queuedBytes.Add(-int64(len(j.data)))
 			}
 			c.dispatch(j)
 			c.pending.Done()
-		default:
-			// 先释放槽位再复查队列
-			c.active.Add(-1)
-			if len(c.jobs) > 0 && c.tryAcquireSlot() {
-				continue // 有新消息，继续消费
-			}
-			return
+			continue
 		}
+		// 先释放槽位再复查队列
+		c.active.Add(-1)
+		if c.jobs.hasItems() && c.tryAcquireSlot() {
+			continue // 有新消息，继续消费
+		}
+		return
 	}
 }
 

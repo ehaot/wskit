@@ -31,7 +31,13 @@ func (q *queue[T]) init(limit, initCap int) {
 	} else {
 		q.initCap = defaultQueueInitCap
 	}
-	q.notEmpty = make(chan struct{}, 1)
+}
+
+// 启用消费唤醒能力，仅需要等待消费的队列(如发送队列)调用
+func (q *queue[T]) enableNotify() {
+	if q.notEmpty == nil {
+		q.notEmpty = make(chan struct{}, 1)
+	}
 }
 
 // 通知消费方队列非空，唤醒等待消费的协程
@@ -171,6 +177,13 @@ func (q *queue[T]) shrink() bool {
 // 返回当前有效元素数量
 func (q *queue[T]) len() int {
 	return len(q.buf) - q.head
+}
+
+// 返回队列当前是否存在待消费元素(并发安全)
+func (q *queue[T]) hasItems() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.len() > 0
 }
 
 // 判断队列是否已满
