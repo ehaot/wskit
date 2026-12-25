@@ -14,7 +14,7 @@ import (
 // 所有连接共享的心跳响应内容，只读，禁止修改
 var pongPayload = []byte("PONG")
 
-// job 表示投递给全局 worker 池处理的客户端消息
+// job 表示投递给每连接 worker 处理的客户端消息
 type job struct {
 	msgType int
 	data    []byte
@@ -38,9 +38,9 @@ type Conn struct {
 
 	out         queue[Message] // 待写出的消息队列，上限取自 [Config.SendQueueSize]
 	jobs        queue[job]     // 待处理的客户端消息队列，上限取自 [Config.HandlerQueueSize]
-	pending     sync.WaitGroup // 排队中 + 执行中的待处理消息计数，用于关闭排空
+	workers     sync.WaitGroup // 消费 jobs 队列的工作组，容量取自 [Config.HandlerConcurrency]
+	workerStop  chan struct{}  // 连接拆除时关闭，通知各 worker 排空队列后退出
 	queuedBytes atomic.Int64   // 记录 jobs 中尚未处理的消息累计字节数，用于按字节上限判定慢消费者，上限为 [Config.HandlerQueueBytes]
-	active      atomic.Int32   // 已占用的全局 worker 数，上限为 [Config.HandlerConcurrency]
 
 	sendClosed atomic.Bool               // 表示是否仍允许向客户端发送消息
 	closeState atomic.Pointer[closeInfo] // 关闭状态，nil 表示未关闭
@@ -58,11 +58,11 @@ func newConn(h *Hub, ws *websocket.Conn, r *http.Request, userID, clientType str
 		clientType: clientType,
 		hub:        h,
 		ws:         ws,
+		workerStop: make(chan struct{}),
 		writeStop:  make(chan struct{}),
 		writeDone:  make(chan struct{}),
 	}
 	c.out.init(h.cfg.SendQueueSize, 0)
-	c.out.enableNotify()
 	c.jobs.init(h.cfg.HandlerQueueSize, 0)
 
 	// 开启多 tab 时解析标签页 ID
@@ -275,20 +275,9 @@ func (c *Conn) enqueue(j job) bool {
 		return false
 	}
 
-	c.pending.Add(1)
 	if c.jobs.tryPush(j) {
-		// 尝试为连接申请全局消费槽位，并将连接推入 worker 池就绪队列
-		if c.tryAcquireSlot() {
-			// 占槽后复查，避免消息已被其他 worker 取走时仍推送空任务
-			if c.jobs.hasItems() {
-				c.hub.workers.push(c)
-			} else {
-				c.active.Add(-1)
-			}
-		}
 		return true
 	}
-	c.pending.Done()
 	if limit > 0 {
 		c.queuedBytes.Add(-size)
 	}
@@ -298,40 +287,29 @@ func (c *Conn) enqueue(j job) bool {
 	return false
 }
 
-// 尝试为连接申请全局消费槽位
-func (c *Conn) tryAcquireSlot() bool {
-	k := int32(c.hub.cfg.HandlerConcurrency)
-	for {
-		a := c.active.Load()
-		if a >= k {
-			return false
-		}
-		if c.active.CompareAndSwap(a, a+1) {
-			return true
-		}
-		// CAS 失败，并不表示 worker 槽位已达上限，重新读取新值判断
-	}
-}
+// 消费 job 队列中的消息
+func (c *Conn) runWorker() {
+	defer c.workers.Done()
 
-// 全局 worker 消费连接上的就绪任务
-func (c *Conn) consumeJobs() {
 	limit := c.hub.cfg.HandlerQueueBytes
 	for {
 		j, ok := c.jobs.tryPop()
-		if ok {
-			if limit > 0 { // 出队即释放该消息占用的字节额度
-				c.queuedBytes.Add(-int64(len(j.data)))
+		if !ok {
+			// 队列为空时等待新消息或拆除通知
+			select {
+			case <-c.jobs.ready():
+			case <-c.workerStop:
+				// 收到拆除通知后复查一次，仍有积压消息则继续消费完再退出
+				if !c.jobs.hasItems() {
+					return
+				}
 			}
-			c.dispatch(j)
-			c.pending.Done()
 			continue
 		}
-		// 先释放槽位再复查队列
-		c.active.Add(-1)
-		if c.jobs.hasItems() && c.tryAcquireSlot() {
-			continue // 有新消息，继续消费
+		if limit > 0 { // 出队即释放该消息占用的字节额度
+			c.queuedBytes.Add(-int64(len(j.data)))
 		}
-		return
+		c.dispatch(j)
 	}
 }
 

@@ -63,7 +63,6 @@ func (h *Hub) Close(ctx context.Context) error {
 	done := make(chan struct{})
 	go func() {
 		h.wg.Wait() // 等待所有连接完成拆除后再关闭转发器，避免写协程向已关闭的转发器续期
-		h.workers.close()
 		_ = h.forwarder.Close()
 		close(done)
 	}()
@@ -93,11 +92,14 @@ func (h *Hub) remove(c *Conn) {
 		h.reportError(c, err, "registry unregister failed")
 	}
 
+	// 通知各 worker 排空 jobs 后退出
+	close(c.workerStop)
+
 	switch info.mode {
 	case closeGraceful:
 		done := make(chan struct{})
 		go func() { // 新开协程等待已入队消息处理完，让等待与超时监听能同时进行
-			c.pending.Wait()
+			c.workers.Wait()
 			close(done)
 		}()
 
@@ -165,7 +167,7 @@ func (h *Hub) flushClose(c *Conn, payload []byte) {
 // wait 是否等待连接所有已入队消息处理完，默认等待
 func (h *Hub) invokeClose(c *Conn, wait ...bool) {
 	if len(wait) == 0 || wait[0] {
-		c.pending.Wait()
+		c.workers.Wait()
 	}
 	h.invoke(c, "OnClose", h.hooks.OnClose)
 	h.wg.Done()

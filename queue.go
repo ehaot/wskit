@@ -31,13 +31,7 @@ func (q *queue[T]) init(limit, initCap int) {
 	} else {
 		q.initCap = defaultQueueInitCap
 	}
-}
-
-// 启用消费唤醒能力，仅需要等待消费的队列(如发送队列)调用
-func (q *queue[T]) enableNotify() {
-	if q.notEmpty == nil {
-		q.notEmpty = make(chan struct{}, 1)
-	}
+	q.notEmpty = make(chan struct{}, 1)
 }
 
 // 通知消费方队列非空，唤醒等待消费的协程

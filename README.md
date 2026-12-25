@@ -292,7 +292,6 @@ hub := wskit.NewWithConfig(wskit.Config{
     PingPeriod:        20 * time.Second,
     ReadDeadline:      60 * time.Second,
     HandlerConcurrency: 4,
-    WorkerCount:        1024,
 })
 ```
 
@@ -306,8 +305,7 @@ hub := wskit.NewWithConfig(wskit.Config{
 | `SendQueueSize` | 256 | 每连接发送队列最大长度，按需增长至该上限 |
 | `HandlerQueueSize` | 256 | 每连接待处理消息队列最大长度，按需增长至该上限 |
 | `HandlerQueueBytes` | 4 MiB | 每连接待处理消息累计字节上限，`-1` 表示只按条数限制 |
-| `HandlerConcurrency` | 2 | 每连接最大并发消费 handler 槽位数，最大 64 |
-| `WorkerCount` | 1024 | Hub 全局 worker 池协程数量，低于 `max(2*HandlerConcurrency, 64)` 时按该下限取值 |
+| `HandlerConcurrency` | 2 | 每连接 worker 数量，即单连接最大并发消费 handler 数，最大 64 |
 | `RenewMismatchEvictAfter` | 4 | 集群连接连续续期未命中多少次后驱逐，小于 1 回退默认值 |
 
 `PingPeriod` 小于 1s 时回退 30s；`PingPeriod >= ReadDeadline` 时自动调整为 `ReadDeadline / 2`。
@@ -388,7 +386,7 @@ hub := wskit.NewWithConfig(wskit.Config{
 
 `OnConnect` 中如需使用握手请求信息（Header、Cookie、URL 参数），应当场取出并通过`Conn.Set` 保存；回调返回后不要继续持有 `*http.Request`，也不要读取 `r.Body`。
 
-回调与路由 handler 由全局 worker 组并发执行，同一连接的多条消息不保证顺序。
+回调与路由 handler 由每连接的 worker 组并发执行，同一连接的多条消息不保证顺序。
 
 ## 日志
 

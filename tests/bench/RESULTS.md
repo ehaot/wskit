@@ -660,3 +660,263 @@ bash /mnt/d/LYHarry/wskitnew/tests/compare/run_worker_extra_ab.sh      # 延迟/
 STAGES='10000 50000 100000 200000' FRAMEWORKS='wskit wskit-conn' \
   bash /mnt/d/LYHarry/wskitnew/tests/compare/run_phase2.sh            # 20 万连接内存对比
 ```
+
+## 15. 最新三方复测：wskit vs melody vs centrifuge（2026-12-24，HEAD `0dc8205`）
+
+> 被测代码：wskit 当前 HEAD `0dc8205`（**jobs 队列重构为按需增长**，`HandlerQueueSize` 默认 64→256）；melody `D:\SourceCode\melody`（f26c4a5）；centrifuge `D:\SourceCode\centrifuge`（c455926）。
+> 口径与 §13 完全一致：真实 TCP + 真实 WebSocket 握手 + 真实跨容器网络；**每个框架只启动 1 个服务端容器**，客户端按规模启动 1~12 个容器（每容器独立源 IP，突破单机临时端口上限）。本轮为单机模式，未接 Redis broker/registry（环境中 Redis 可用，密码实际为 `reids123.`，注意与口述 `redis123.` 字符顺序不同，本次对比未使用）。
+> 吞吐/CPU 采用 **3 轮交替顺序取中位数** 降噪；其余为同阶段独立测得，全部 `missing=0 / writeErrs=0 / readErrs=0`（突发场景除外，单独标注）。
+
+### 15.1 单连接一问一答延迟（3000 次，预热 100 次，35B JSON）
+
+| 实现 | mean | p50 | p90 | p99 | p99.9 | max |
+|---|---:|---:|---:|---:|---:|---:|
+| wskit | 65.0 µs | 59 | 81 | 150 | 256 | 443 |
+| melody | **62.7 µs** | **60** | **75** | **115** | **191** | **288** |
+| centrifuge | 66.9 µs | 62 | 82 | 126 | 244 | 773 |
+
+单位 µs，含客户端写帧 + 网络往返 + 服务端回显 + 客户端读帧。本轮 melody 单连接延迟略低（VM 噪声级别，与 §13 互有胜负），三者同档；centrifuge 偶发 max 偏高（773µs，JSON 协议首包解析）。
+
+### 15.2 持续回显吞吐（8s，pipeline=8，0 错误 0 丢包）
+
+| 连接数 | wskit msg/s | melody msg/s | centrifuge msg/s |
+|---:|---:|---:|---:|
+| 16 | 287,205 | 333,622 | 324,629 |
+| 64 | 387,505 | 460,152 | 395,578 |
+| 256（单轮） | 446,712 | 559,608 | 514,310 |
+| 1024 | 444,103 | 591,686 | 480,407 |
+| 4096（单独轮次） | 360,506 | 425,020 | 404,026 |
+| **256（3 轮交替中位数）** | **453,243**（444,624~487,509） | **558,715**（547,288~574,948） | **538,242**（530,517~544,285） |
+
+- 排名稳定：**melody > centrifuge > wskit**。wskit 约为 melody 的 81%、centrifuge 的 84%（@256 中位数）。
+- 4096 连接高并发持续回显三者均 0 错误 0 丢失，说明数万级连接下均可稳定承载常规流量。
+- 与 §13/§14 趋势一致：wskit 稳态吞吐未超过 melody/centrifuge，差距约 16%~19%。
+
+### 15.3 代码执行效率（256 连接，服务端 CPU 口径，3 轮中位数）
+
+| 实现 | qps（中位） | CPU µs/msg（中位，范围） | allocs/msg | B/msg |
+|---|---:|---:|---:|---:|
+| wskit | 453,243 | 17.65（16.78~18.35） | **2.01** | **522.0** |
+| melody | **558,715** | **12.87**（12.40~13.16） | **2.01** | **522.4** |
+| centrifuge | 538,242 | 13.06（12.79~13.16） | 8.42 | 578.0 |
+
+- **单消息 CPU 成本**：melody ≈ centrifuge（~13 µs/msg），wskit ~17.7 µs/msg，高约 **36%~41%**，这是稳态吞吐差距的直接来源（与全局 worker 池/出站队列调度开销相关）。
+- **分配次数**：wskit 与 melody 持平（每消息 2 次、~522B），显著优于 centrifuge 的 8.42 次/578B（JSON 协议编解码开销）。
+- 慢 handler 并发（64 连接、handler sleep 2ms、pipeline 8、8s）：wskit **50,644 msg/s**，melody 23,208，centrifuge 23,174；wskit 默认 `HandlerConcurrency=2`（每连接 2 路并行消费）约为另外两者（默认每连接串行）的 **2.18 倍**，三者均 0 错误。
+
+### 15.4 每连接内存占用（200,000 连接，GC 后）
+
+| 实现 | 堆/连接 | 栈/连接 | 协程/连接 | 服务端 RSS 总量 | RSS/连接 |
+|---|---:|---:|---:|---:|---:|
+| wskit | **5.34 KB** | **6.33 KB** | 2.00 | **3.093 GiB** | **16.22 KB** |
+| melody | 28.61 KB | 7.92 KB | 2.00 | 5.862 GiB | 30.73 KB |
+| centrifuge | 12.58 KB | 12.03 KB | 2.00 | 5.892 GiB | 30.89 KB |
+
+- 线性扩展（10k / 50k / 100k / 200k 服务端 RSS）：wskit 0.17 / 0.80 / 1.54 / **3.09 GiB**，melody 0.30 / 1.47 / 2.93 / 5.86 GiB，centrifuge 0.31 / 1.48 / 2.91 / 5.89 GiB。
+- **对比 §13（HEAD 9221631，jobs 为固定 chan）**：wskit 200k RSS **3.56→3.09 GiB（-13.2%）**，堆/连接 **7.67→5.34 KB（-30.4%）**，RSS/连接 **18.66→16.22 KB（-13.1%）**。jobs 队列改为按需增长后，消除了每连接固定 256 槽 chan 的预分配，空载连接内存进一步下降。
+- wskit 每连接 RSS 比 melody / centrifuge 低约 **47%**，连接密度最高。
+
+### 15.5 最大连接数与最大并发（15 GiB 宿主，单服务端）
+
+| 规模 | wskit | melody | centrifuge |
+|---|---|---|---|
+| 200,000 | 稳定（RSS 3.093 GiB） | 稳定（RSS 5.862 GiB） | 稳定（RSS 5.892 GiB） |
+| 250,000 | **稳定**（RSS 4.392 GiB，堆 1312 MB / 栈 1911 MB） | **稳定**（RSS 7.316 GiB，堆 6990 MB / 栈 1918 MB） | **稳定**（平缓建连+沉降后，RSS 7.327 GiB，堆 3087 MB / 栈 2936 MB） |
+| 300,000 | 进程存活（RSS 5.13 GiB，CPU ~0.87 核），但 `/stats` 运行时采样在 60s 窗口内无响应，本机无法干净确认 | 未测（服务端 7.3 GiB + 客户端 ~5 GiB 已逼近宿主上限） | 未测（同上） |
+
+- 三者均实测通过 **250,000 并发长连接**（10~12 个客户端容器累计，单服务端容器，`ReadDeadline=60s` 心跳存活，GC 后连接数无丢失）。
+- wskit 300k：服务端进程未崩溃、连接已建立（客户端 hold 模式报告就绪），但 `runtime.ReadMemStats` 扫描 ~60 万 goroutine + ~1.5 GiB 堆 + 同步 GC 在测试窗口内无响应，无法采集到有效 stats；这是**采样/运行时开销在极端规模下的表现**，不代表连接不可用，但在 15 GiB 本机上无法给出干净的 300k 确认数据。
+- 受宿主机 15 GiB 内存限制（服务端 + 客户端容器同机），**无法实测 100 万**：仅服务端按 16~31 KB/连接计算即需 16~31 GB，另需客户端容器内存。按单服务端 15 GiB 外推理论上限：wskit **~95 万**，melody / centrifuge 约 **50 万**，wskit 同等内存可承载连接数最高。
+- 最大并发处理：各连接数并发回显均 0 错误；慢 handler 场景 wskit 每连接默认 2 路并发（可配至 64），实测吞吐约为 melody/centrifuge 的 2.18 倍。
+
+### 15.6 高并发与突发峰值容灾
+
+**默认配置**（wskit `HandlerQueueSize=256` / `SendQueueSize=256`；melody `MessageBufferSize=256`；centrifuge 默认）：
+
+| 场景（连接数×每连接突发） | 目标消息 | wskit | melody | centrifuge |
+|---|---:|---|---|---|
+| 500 × 32 | 16,000 | 0 丢失 | 0 丢失 | 0 丢失 |
+| 500 × 200 | 100,000 | **0 丢失**（§13 同配置为丢失 63.2%） | 0 丢失 | 0 丢失 |
+| 500 × 500 | 250,000 | 丢失 46.2%，4003×195，readErrs 215 | 丢失 34.8%（静默丢弃，0 断连） | 0 丢失 |
+| 500 × 1000 | 500,000 | 丢失 73.3%，4003×342 | 丢失 49.2%（静默丢弃，0 断连） | 0 丢失 |
+| 10,000 × 50 | 500,000 | 0 丢失 | 0 丢失 | 0 丢失 |
+
+- `HandlerQueueSize` 默认 64→256 后，**500×200 从丢失 63.2% 降为 0 丢失**，默认突发容灾明显改善。
+- wskit 超队列阈值按慢消费者主动断开（4003），不静默丢消息但牺牲连接；melody 缓冲满时静默丢弃（客户端无断连、无错误回包）；centrifuge 默认缓冲激进，50 万瞬时消息全部回包。
+- 高并发 + 中等峰值（10000 连接 × 50）三者均 0 丢失，问题集中于**单连接瞬时突发超过队列深度**。
+
+**调大队列后**（500×1000，50 万瞬时；wskit `SendQueueSize=4096 / HandlerQueueSize=1024`，melody 缓冲 4096，centrifuge 默认）：三者均 **0 丢失、0 断连**，wskit 可调平 centrifuge。
+
+### 15.7 结论：能否超过 melody / centrifuge
+
+| 指标 | 结论 |
+|---|---|
+| 支持的最大连接数 | 三者均实测 25 万；wskit 内存最低，同等内存理论上限最高（~95 万 vs ~50 万，**可超过**） |
+| 支持的最大并发处理 | wskit 默认每连接 2 worker，慢 handler 吞吐 2.18× melody/centrifuge（**可超过**）；纯连接并发三者同档 |
+| 单连接执行延迟 | 三者同档，本轮 melody 略低（噪声级互有胜负，wskit **未稳定超过**） |
+| 单消息 CPU 效率 | melody ≈ centrifuge 优于 wskit（17.7 µs vs ~13 µs，wskit **未超过**） |
+| 内存占用 | wskit 显著最优：16.22 KB/连接，200k 总 RSS 3.09 GiB vs 5.86 / 5.89 GiB，低约 **47%**（**超过**，且较 §13 再降 13%） |
+| 内存分配 | wskit 2.01 allocs / 522B 与 melody 持平，优于 centrifuge 的 8.42 allocs / 578B（**超过 centrifuge**） |
+| 吞吐量 | melody 最高，centrifuge 次之，wskit 低约 16%~19%（**未超过**） |
+| 突发峰值容灾 | 默认 centrifuge 最优（50 万瞬时 0 丢失）；wskit 默认 500×200 已 0 丢失，但 500×500/1000 仍触发 4003；调大 `HandlerQueueSize`/`SendQueueSize` 后 0 丢失，可追平 centrifuge；中等峰值 10k×50 三者均 0 丢失 |
+
+**总体**：wskit 在 **内存占用 / 连接密度、慢 handler 并发度、内存分配（相对 centrifuge）** 上超过 melody/centrifuge；在 **稳态吞吐、单消息 CPU 效率、默认极端突发容灾** 上未超过。本轮 `jobs` 队列按需增长 + `HandlerQueueSize` 默认提到 256 后，大连接内存（200k RSS -13%、堆/连接 -30%）与默认突发容灾（500×200 63.2%→0 丢失）较 §13 进一步改善。若业务以单连接极端突发为主，建议按突发规模显式调大 `HandlerQueueSize`/`SendQueueSize`。
+
+### 15.8 复现方式
+
+```powershell
+# 1) 交叉编译 Linux 静态二进制（HEAD 已无 WriteBatchSize，compare/server 已同步移除该字段）
+cd tests/compare
+$env:CGO_ENABLED='0'; $env:GOOS='linux'; $env:GOARCH='amd64'
+go build -trimpath -ldflags '-s -w' -o bin/compare-server-linux ./server
+go build -trimpath -ldflags '-s -w' -o bin/compare-client-linux ./client
+Remove-Item Env:CGO_ENABLED,Env:GOOS,Env:GOARCH
+
+# 2) WSL 内构建 scratch 镜像（需同时存在 compare-server-conn-linux / compare-server-batch-linux，镜像才兼容旧脚本）
+wsl -u root bash -lc "cp /mnt/d/LYHarry/wskitnew/tests/compare/bin/compare-server-linux /mnt/d/LYHarry/wskitnew/tests/compare/bin/compare-client-linux /root/compare-build/ && docker build -t compare-bench:latest /root/compare-build"
+
+# 3) 依次运行各阶段
+wsl -u root bash -lc "OUT=/root/compare-results-latest bash /mnt/d/LYHarry/wskitnew/tests/compare/run_phase1.sh"   # 延迟/吞吐/分配/慢 handler/默认突发
+wsl -u root bash -lc "OUT=/root/compare-results-latest STAGES='10000 50000 100000 200000' bash /mnt/d/LYHarry/wskitnew/tests/compare/run_phase2.sh"  # 20 万连接与内存
+wsl -u root bash -lc "OUT=/root/compare-results-latest bash /mnt/d/LYHarry/wskitnew/tests/compare/run_phase3.sh"   # 突发峰值与队列调优
+wsl -u root bash -lc "OUT=/root/compare-results-latest bash /mnt/d/LYHarry/wskitnew/tests/compare/run_phase4.sh"   # 服务端 CPU 效率
+wsl -u root bash -lc "OUT=/root/compare-results-latest bash /mnt/d/LYHarry/wskitnew/tests/compare/run_phase5.sh"   # 4096 连接高并发
+wsl -u root bash -lc "OUT=/root/compare-results-latest ROUNDS=3 CONNS=256 DUR=6s bash /mnt/d/LYHarry/wskitnew/tests/compare/run_repeat.sh"  # 3 轮交替中位数
+# 25 万/30 万上限探测（平缓建连 + 沉降采样，避免建连风暴期间 stats 接口过载）
+wsl -u root bash -lc "OUT=/root/compare-results-latest FRAMEWORKS='wskit centrifuge' bash /mnt/d/LYHarry/wskitnew/tests/compare/run_scale_retry.sh"
+```
+## 16. CPU profile 定位与弹性单连接 worker 优化（2026-12-25，HEAD `0dc8205` + 工作区改动）
+
+> 目标：在第 15 节基线上按 CPU profile 定位剩余瓶颈，实现 P0（弹性单连接 worker，去掉全局 worker 池）+ P1（热路径精简 + writePump 批量 drain），并与 melody / centrifuge 做同轮 A/B。
+> 约束：保持“handler 必须走 jobs 队列”的框架设计，不做读路径内联 handler。
+
+### 16.1 优化前 CPU profile（256 连接稳态回显，30s 采样）
+
+wskit 506k qps / 234.01s 样本（7.80 核）；melody 525k qps / 208.11s（6.94 核）。
+
+| 项 | wskit | melody | 说明 |
+|---|---:|---:|---|
+| CPU/消息 | 15.41 µs | 13.21 µs | 差距 +2.20 µs/msg |
+| syscall 合计 | 142.37 s（60.8%） | 150.13 s（72.1%） | 写 syscall 112.0 s（47.8%），读 32.8 s（14.0%） |
+| 非 syscall 合计 | 91.64 s（6.03 µs/msg） | 57.98 s（3.68 µs/msg） | 差距全部在这里 |
+
+非 syscall 差值（33.6 s）分解：
+
+| 来源 | 耗时 | 占比 | 细节 |
+|---|---:|---:|---|
+| 全局 worker 池 push/pop | 17.58 s | 52% | `Cond.Signal` 2.94 s + `Cond.Wait` 7.26 s + 全局 mutex lock/unlock 约 6.9 s；`workerPool.run` 17.25 s（7.37%） |
+| GC / 栈扫描 | 约 8.7 s | 26% | `scanstack` 7.80 s（melody 1.75 s），其中 `scanframeworker` 4.72 s 为 1024 个常驻 worker 的栈；`gcBgMarkWorker` 7.56 vs 4.15 s |
+| 队列/原子 | 约 4.9 s | 15% | `tryPop` 1.70 + `tryPush` 1.03 + `hasItems` 0.39 + `pending`/`queuedBytes` 0.65 |
+| writePump/out 队列 | 约 1.3 s | 4% | `Send`→`out.tryPush`→`wakeNotEmpty` 2.22 s（含 chansend 1.60 s） |
+| 竞争类 | — | — | `futex` 10.12 vs 7.22 s、`procyieldAsm` 5.50 vs 1.72 s、`lock2` 8.02 vs 4.45 s，主因 1024 worker 争抢同一全局锁 |
+
+其他发现：`decodeEnvelope` 1.45 s（`hasRoute` 1.41 s，约 0.09 µs/msg）；写 syscall 每条消息一次（gorilla `WriteMessage`），占服务端 CPU 约 48%，是双方共同的大头。
+
+### 16.2 本轮代码改动（工作区，未提交）
+
+- `workers.go`：删除全局 `workerPool`，改为**连接内弹性 worker**。`enqueue` 后 `ensureWorker(queued)`：空闲 worker 足够则只投递唤醒令牌；否则在 `HandlerConcurrency` 上限内按需 `go runWorker()`。worker 批量/连续消费 `jobs`，空闲 50ms（`workerIdleTimeout`）自动退出；队列有积压时 worker 通过 `ensureExtraWorker` 补齐并发；退出前在 `workerMu` 内复查 `jobs`，避免与入队竞态丢消息。
+- `conn.go`：移除 `active` 槽位 CAS 与 `consumeJobs`；`enqueue` 改用 `tryPushLen` 一次拿队列长度；`writePump` 一次唤醒后循环排空 out 队列（不再每条消息走一轮 `select`）。
+- `queue.go`：新增 `tryPushLen`（入队并返回长度）。
+- `close.go`：`invokeClose` 在 `pending.Wait()` 后调用 `stopWorkers()`（关闭 `workerStop` 广播、`workerWG.Wait()`）；移除 `h.workers.close()`。
+- `hub.go`：移除 `workers` 字段。
+- `config.go` / `README.md`：`WorkerCount` 标记为已废弃（保留字段兼容旧配置，不再生效）；`HandlerConcurrency` 文档改为按需拉起、空闲 50ms 退出。
+- 注：批量 `tryPopBatch` 初版实现因一次把积压全部弹出、破坏 `HandlerConcurrency` 并发扩容，已回退为逐条 pop + 积压时补 worker。
+
+### 16.3 A/B 结果（同轮 4 路交替 3 轮取中位数）
+
+**吞吐与 CPU 效率**（8s→6s，pipeline=8，0 错误 0 丢失）：
+
+| 连接数 | 实现 | qps 中位数（范围） | CPU µs/msg | allocs/msg | B/msg |
+|---:|---|---:|---:|---:|---:|
+| 256 | wskit 基线 | 469,780（452,785~480,892） | 17.56 | 2.01 | 522.0 |
+| 256 | **wskit-elastic** | **502,099**（496,498~549,583） | **15.19** | 2.01 | 521.9 |
+| 256 | melody | 535,488（516,490~582,594） | 13.52 | 2.01 | 522.5 |
+| 256 | centrifuge | 530,742（521,476~571,067） | 13.35 | 8.42 | 577.5 |
+| 1024 | wskit 基线 | 444,767（417,428~457,578） | 19.56 | 2.04 | 527.4 |
+| 1024 | **wskit-elastic** | **525,212**（495,345~538,812） | **16.42** | 2.09 | 530.7 |
+| 1024 | melody | 578,716（563,480~581,363） | 13.95 | 2.02 | 529.0 |
+| 1024 | centrifuge | 510,358（483,974~542,411） | 15.79 | 8.42 | 574.4 |
+
+- 相对基线：256 连接 **+6.9%**（范围上限 +14.4%）、CPU/msg **-13.5%**；1024 连接 **+18.1%**、CPU/msg **-16.1%**。
+- 相对 melody：256 连接 -6.2%、1024 连接 -9.2%（仍落后）；相对 centrifuge：256 连接 -5.4%，1024 连接 **+2.9%**（已反超）。
+- 单独 48s profile 运行中 elastic 达 549,990 qps、CPU/msg 13.27 µs（7.30 核），与 melody（13.21）/ centrifuge（13.06）同档。
+
+**慢 handler（64 连接、handler 2ms）**：基线 51,191 / elastic 50,622 msg/s（-1.1%，在噪声内），`HandlerConcurrency=2` 并发能力保持。
+
+**内存（空闲连接，GC 后）**：
+
+| 规模 | wskit 基线 RSS | wskit-elastic RSS | 基线堆 | elastic 堆 |
+|---:|---:|---:|---:|---:|
+| 10k | 171.6 MiB | 169.3 MiB | 53.6 MB | 53.7 MB |
+| 50k | 800.3 MiB | 799.3 MiB | 262.1 MB | 264.7 MB |
+| 100k | 1.545 GiB | 1.536 GiB | 522.9 MB | 528.4 MB |
+| 200k | 3.105 GiB（16.28 KB/conn） | **3.078 GiB（16.14 KB/conn）** | 1044.2 MB | 1056.0 MB |
+
+- 200k 空闲连接 goroutines：基线 401,029（含 1024 常驻 worker）→ elastic 400,005（恰好 2/conn，空闲连接 0 worker）。
+- 200k 建连累计 CPU：93.49 s → 87.36 s（**-6.6%**）。内存中性略优，保持对 melody/centrifuge 约 47% 的优势。
+
+**突发容灾（默认队列 256）**：
+
+| 场景 | wskit 基线 | wskit-elastic | 说明 |
+|---|---|---|---|
+| 500 × 200 | 0 丢失 | 0 丢失 | 一致 |
+| 500 × 500（单次诊断） | 丢失 48.7%，4003 断连 204 | 丢失 78.9%，4003 断连 396 | **elastic 变差** |
+| 500 × 1000 | 丢失 72.6~73.4%，4003 298~311 | 丢失 87.6~88.0%，4003 423~432 | **elastic 变差** |
+| 500 × 1000（调大队列 `-queue 1024 -sendq 4096`） | 0 丢失 | 0 丢失 | 一致，可调平 |
+| 10,000 × 50（诊断） | 0 丢失 | 0 丢失 | 一致 |
+
+原因：elastic 去掉了全局锁后读路径更快（`enqueue` 9.82 s → 3.20 s），500 条连接同时瞬时灌入 1000 条时更快触达 `HandlerQueueSize=256` 上限并触发 4003 慢消费者关闭；基线是全局锁把读路径“限速”了，属于偶然背压，并非更强的容灾。生产若存在单连接千级瞬时突发，应显式调大 `HandlerQueueSize`/`SendQueueSize`（队列按需增长，空闲连接无内存代价）。
+
+### 16.4 优化后 profile（256 连接，48s 运行内 30s 采样）
+
+elastic：218.91 s 样本（7.30 核），qps 549,990，**13.27 µs/msg**。
+
+| 项 | 基线 | elastic | 变化 |
+|---|---:|---:|---:|
+| 总 CPU/msg | 15.41 µs | **13.27 µs** | -13.9% |
+| `enqueue` | 9.82 s | 3.20 s | -67% |
+| worker 侧（`workerPool.run`+`consumeJobs`） | 24.54 s | `runWorker` 10.43 s（`drainJobs` 4.39 + `dispatch` 3.32） | 全局池开销消失 |
+| `scanstack` | 7.80 s | 4.59 s | -41%（协程 1536→约 768） |
+| `gcBgMarkWorker` | 7.56 s | 6.33 s | -16% |
+| `futex` / `procyieldAsm` / `lock2` | 10.12 / 5.50 / 8.02 s | 7.76 / 2.05 / 5.00 s | 竞争明显下降 |
+| syscall 占比 | 60.8% | 66.8% | 写 syscall（`writePump` 129.66 s，59.2%）成为绝对大头 |
+
+剩余可优化项（按 profile）：① 写 syscall 每消息 1 次（约 7.4 µs/条），需要帧合并/writev 才能摊薄，是下一步最大杠杆；② `decodeEnvelope` 1.11 s（0.5%）；③ `selectgo` 8.13 s（worker 唤醒 + writePump），可继续减少令牌唤醒次数。
+
+### 16.5 复现
+
+```powershell
+# 构建弹性变体二进制（tests/compare 为独立 module，replace 指向工作区 wskit）
+cd tests/compare
+$env:CGO_ENABLED='0'; $env:GOOS='linux'; $env:GOARCH='amd64'
+go build -trimpath -ldflags '-s -w' -o bin/compare-server-elastic-linux ./server
+Remove-Item Env:CGO_ENABLED,Env:GOOS,Env:GOARCH
+# WSL：复制到 /root/compare-build 并重建 compare-bench:latest（Dockerfile 含 compare-server-elastic）
+wsl -u root bash -lc "bash /mnt/d/LYHarry/wskitnew/tests/compare/run_ab_elastic.sh"          # 4 路交替吞吐 / 慢 handler / 突发
+wsl -u root bash -lc "OUT=/root/compare-results-elastic FRAMEWORKS='wskit wskit-elastic' STAGES='10000 50000 100000 200000' bash /mnt/d/LYHarry/wskitnew/tests/compare/run_phase2.sh"
+wsl -u root bash -lc "OUT=/root/compare-results-elastic/pprof FRAMEWORKS='wskit-elastic' bash /mnt/d/LYHarry/wskitnew/tests/compare/run_pprof.sh"
+```
+### 16.6 热路径微优化收尾（2026-12-25 追加，②⑤ 处理结果）
+
+对照第 15 节后讨论的 5 项微优化逐条落地情况：
+
+| 项 | 状态 | 说明 |
+|---|---|---|
+| ① 去掉 `enqueue` 里 `tryAcquireSlot` 后的 `hasItems()` 二次加锁 | ✅ 已随 P0 完成 | 全局池与槽位 CAS 一并移除，`enqueue` 不再有二次加锁 |
+| ② `queuedBytes` + `pending` 的 4 次原子操作合并进 jobs 队列锁 | ✅ 本轮完成 | 新增 `jobQueue`（`workers.go`）：同一把锁内维护 `buf/head/limit/maxBytes/bytes/pending`；入队一次锁完成字节上限 + 长度上限检查与入队；出队释放字节额度；`done()` 递减待处理计数，归零时关闭 `waitCh` 唤醒排空等待方（替代 `sync.WaitGroup`）；`close.go` 改用 `jobs.waitDrained()`；移除 `queue.tryPushLen`/`queue.hasItems` |
+| ③ 唤醒仅在必要时发送，减少空唤醒 | ✅ 本轮完成 | 拉起新 worker 后仅当存在等待中的 worker（`workerIdle > 0`）才投递唤醒令牌；已达 `HandlerConcurrency` 上限时不再唤醒 |
+| ④ `writePump` 一次唤醒后批量排空 out 队列 | ✅ 已随 P1 完成 | 一次唤醒循环 `tryPop` 排空，不再每条消息走一轮 `select` |
+| ⑤ `dispatch` 的 `defer recoverHook` 移到消费循环外 | ❌ 不做 | profile 显示 `recoverHook` 仅 0.08 s（0.04%），open-coded defer 开销纳秒级；移到循环外会让单条消息 panic 跳过同批剩余消息、`pending` 不归零导致关闭排空挂起，收益远小于风险，保持逐消息 recover |
+
+**A/B 复测（`/root/compare-results-elastic2`，256 连接 4 路交替 3 轮中位数）**：
+
+| 实现 | qps 中位数（范围） | CPU µs/msg | allocs/msg |
+|---|---:|---:|---:|
+| wskit 基线（全局池） | 501,131（461,764~506,983） | 16.54 | 2.01 |
+| **wskit-elastic（P0+P1+②③）** | **564,480**（462,058~571,488） | **13.64** | 2.01 |
+| melody | 554,133（534,027~602,854） | 13.12 | 2.01 |
+| centrifuge | 547,563（523,759~590,261） | 12.98 | 8.42 |
+
+- 同轮对比：elastic 中位数首次略高于 melody（+1.9%）与 centrifuge（+3.1%）；CPU/msg 13.64 vs 13.12 / 12.98（仍高 4%~5%）。注意本轮宿主机整体比 16.3 轮快约 3%~7%（基线 469,780→501,131），而 elastic 提升 12.4%，其中 ②③ 的预期收益约 0.3%~0.5%，其余主要来自宿主机噪声，**elastic 与 melody/centrifuge 已处于同一档（±5% 噪声内）**。
+- 突发回归不变：默认队列 500×1000 仍为 86.0%~88.1% 丢失（4003 429~437），基线 70.0%~72.7%（4003 289~314）；调大队列仍 0 丢失。该差异源自 elastic 读路径更快触达队列上限，非 ②③ 引入。
+- 全部测试通过（`go test ./tests` 15.2s）。

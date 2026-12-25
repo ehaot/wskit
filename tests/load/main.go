@@ -6,7 +6,7 @@
 //
 // 用法：
 //
-//	wskit-load -mode server -addr :9000 [-slow 200us] [-conc 2] [-workers 1024]
+//	wskit-load -mode server -addr :9000 [-slow 200us] [-conc 2]
 //	wskit-load -mode client -url ws://server:9000/ws -conns 32 -duration 8s
 //	wskit-load -mode client -url ws://server:9000/ws -conns 2500 -hold 30s
 package main
@@ -74,12 +74,11 @@ func main() {
 	slow := flag.Duration("slow", 0, "server handler 的模拟阻塞时长")
 	conc := flag.Int("conc", 0, "server 的 HandlerConcurrency，0 表示用库默认值")
 	queue := flag.Int("queue", 64, "server 的 HandlerQueueSize")
-	workers := flag.Int("workers", 0, "server 的 WorkerCount，0 表示用库默认值")
 	flag.Parse()
 
 	switch *mode {
 	case "server":
-		runServer(*addr, *slow, *conc, *queue, *workers)
+		runServer(*addr, *slow, *conc, *queue)
 	case "client":
 		runClient(*wsURL, *conns, *msgs, *duration, *hold, *payloadSize, *rate)
 	default:
@@ -88,13 +87,10 @@ func main() {
 	}
 }
 
-func runServer(addr string, slow time.Duration, conc, queue, workers int) {
+func runServer(addr string, slow time.Duration, conc, queue int) {
 	cfg := wskit.Config{HandlerQueueSize: queue}
 	if conc > 0 {
 		cfg.HandlerConcurrency = conc
-	}
-	if workers > 0 {
-		cfg.WorkerCount = workers
 	}
 	hub := wskit.NewWithConfig(cfg)
 	hub.SetLogger(noopLogger{})

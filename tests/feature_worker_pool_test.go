@@ -10,7 +10,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// TestFeatureWorkerPoolLostWakeup 验证全局 worker 池在高并发入队下不丢唤醒、不丢消息
+// TestFeatureWorkerPoolLostWakeup 验证单连接 worker 组在高并发入队下不丢唤醒、不丢消息
 func TestFeatureWorkerPoolLostWakeup(t *testing.T) {
 	const (
 		conns   = 200
@@ -21,7 +21,6 @@ func TestFeatureWorkerPoolLostWakeup(t *testing.T) {
 		HandlerQueueSize:   8192,
 		HandlerQueueBytes:  -1,
 		HandlerConcurrency: 2,
-		WorkerCount:        64,
 	}, wskit.Hooks{})
 	var handled atomic.Int64
 	hub.Handle("/bench", func(*wskit.Context) {
@@ -73,7 +72,6 @@ func TestFeatureWorkerPoolConcurrencyLimit(t *testing.T) {
 		HandlerQueueSize:   64,
 		HandlerQueueBytes:  -1,
 		HandlerConcurrency: conc,
-		WorkerCount:        8,
 	}, wskit.Hooks{})
 	hub.Handle("/bench", func(*wskit.Context) {
 		cur := active.Add(1)
@@ -113,7 +111,7 @@ func TestFeatureWorkerPoolConcurrencyLimit(t *testing.T) {
 	}
 }
 
-// TestFeatureWorkerPoolGracefulDrain 验证全局 worker 池下优雅关闭会等待队列消息处理完再触发 OnClose
+// TestFeatureWorkerPoolGracefulDrain 验证单连接 worker 组下优雅关闭会等待队列消息处理完再触发 OnClose
 func TestFeatureWorkerPoolGracefulDrain(t *testing.T) {
 	const (
 		conns   = 10
@@ -128,7 +126,6 @@ func TestFeatureWorkerPoolGracefulDrain(t *testing.T) {
 		HandlerQueueSize:   1024,
 		HandlerQueueBytes:  -1,
 		HandlerConcurrency: 1,
-		WorkerCount:        8,
 	}, wskit.Hooks{
 		OnClose: func(c *wskit.Conn) {
 			closedCh <- c.ConnID()
