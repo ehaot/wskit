@@ -38,8 +38,8 @@ type Conn struct {
 
 	out         queue[Message] // 待写出的消息队列，上限取自 [Config.SendQueueSize]
 	jobs        queue[job]     // 待处理的客户端消息队列，上限取自 [Config.HandlerQueueSize]
-	workers     sync.WaitGroup // 消费 jobs 队列的工作组，容量取自 [Config.HandlerConcurrency]
-	workerStop  chan struct{}  // 连接拆除时关闭，通知各 worker 排空队列后退出
+	workers     sync.WaitGroup // 仅用于关闭时等待运行中的 worker 退出
+	workerCnt   atomic.Int32   // 当前占用消费槽位的 worker 数量，上限为 [Config.HandlerConcurrency]
 	queuedBytes atomic.Int64   // 记录 jobs 中尚未处理的消息累计字节数，用于按字节上限判定慢消费者，上限为 [Config.HandlerQueueBytes]
 
 	sendClosed atomic.Bool               // 表示是否仍允许向客户端发送消息
@@ -58,7 +58,6 @@ func newConn(h *Hub, ws *websocket.Conn, r *http.Request, userID, clientType str
 		clientType: clientType,
 		hub:        h,
 		ws:         ws,
-		workerStop: make(chan struct{}),
 		writeStop:  make(chan struct{}),
 		writeDone:  make(chan struct{}),
 	}
@@ -276,6 +275,10 @@ func (c *Conn) enqueue(j job) bool {
 	}
 
 	if c.jobs.tryPush(j) {
+		if c.tryAcquireSlot() {
+			c.workers.Add(1)
+			go c.consumeJobs()
+		}
 		return true
 	}
 	if limit > 0 {
@@ -287,29 +290,42 @@ func (c *Conn) enqueue(j job) bool {
 	return false
 }
 
+// 尝试为当前连接申请一个消费槽位
+func (c *Conn) tryAcquireSlot() bool {
+	limit := int32(c.hub.cfg.HandlerConcurrency)
+	for {
+		n := c.workerCnt.Load()
+		if n >= limit {
+			return false
+		}
+		if c.workerCnt.CompareAndSwap(n, n+1) {
+			return true
+		}
+		// CAS 失败，并不表示 worker 槽位已达上限，重新读取新值判断
+	}
+}
+
 // 消费 job 队列中的消息
-func (c *Conn) runWorker() {
+func (c *Conn) consumeJobs() {
 	defer c.workers.Done()
 
 	limit := c.hub.cfg.HandlerQueueBytes
 	for {
 		j, ok := c.jobs.tryPop()
-		if !ok {
-			// 队列为空时等待新消息或拆除通知
-			select {
-			case <-c.jobs.ready():
-			case <-c.workerStop:
-				// 收到拆除通知后复查一次，仍有积压消息则继续消费完再退出
-				if !c.jobs.hasItems() {
-					return
-				}
+		if ok {
+			if limit > 0 { // 出队即释放该消息占用的字节额度
+				c.queuedBytes.Add(-int64(len(j.data)))
 			}
+			c.dispatch(j)
 			continue
 		}
-		if limit > 0 { // 出队即释放该消息占用的字节额度
-			c.queuedBytes.Add(-int64(len(j.data)))
+
+		// 队列为空：先释放槽位再复查队列，避免与 enqueue 的入队和抢槽位形成丢失唤醒窗口
+		c.workerCnt.Add(-1)
+		if c.jobs.hasItems() && c.tryAcquireSlot() {
+			continue
 		}
-		c.dispatch(j)
+		return
 	}
 }
 

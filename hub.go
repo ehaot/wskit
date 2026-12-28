@@ -149,12 +149,6 @@ func (h *Hub) Upgrade(w http.ResponseWriter, r *http.Request) error {
 	// 连接建立后、开始读取消息前执行 OnConnect 回调
 	h.invokeConnect(c, r)
 
-	// 启动本连接的 worker 组，消费 jobs 队列消息
-	c.workers.Add(h.cfg.HandlerConcurrency)
-	for i := 0; i < h.cfg.HandlerConcurrency; i++ {
-		go c.runWorker()
-	}
-
 	go c.readPump()
 
 	started = true

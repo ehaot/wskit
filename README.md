@@ -460,7 +460,6 @@ WSKIT_BENCH_REDIS_ADDR=127.0.0.1:6379 go test ./bench -bench Redis -benchtime=1x
 
 ## 待优化 / TODO
 
-- worker 池就绪队列迁移到通用 `queue[T]`：替换现有互斥量加条件变量实现
 - 写路径 syscall 数：用 net.Buffers(writev) + 自组帧批量写出
 - router 是裸 map 无并发保护：修改为  atomic.Pointer 支持运行期注册路由，允许运行期 Handle 注册与分发并发
 
