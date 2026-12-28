@@ -159,6 +159,11 @@ func (c *Conn) writePump() {
 	defer ticker.Stop()
 	defer close(c.writeDone)
 
+	// 空闲缩容阈值：至少连续 2 个心跳周期，同时保证实际空闲时长不低于 1 分钟
+	idleLimit := max(2, int((time.Minute+c.hub.cfg.PingPeriod-1)/c.hub.cfg.PingPeriod))
+	idleTicks := 0 // 连续空闲的心跳周期数
+	wrote := false // 本心跳周期内是否写出过消息
+
 	renewMiss := 0 // 连续续期未命中次数
 	for {
 		select {
@@ -167,6 +172,7 @@ func (c *Conn) writePump() {
 			if !ok {
 				continue
 			}
+			wrote = true
 			_ = c.ws.SetWriteDeadline(time.Now().Add(c.hub.cfg.WriteDeadline))
 			if err := c.ws.WriteMessage(m.Type, m.Data); err != nil {
 				if m.isDataFrame() { // 只记录业务帧，关闭帧写失败不算业务消息
@@ -181,10 +187,18 @@ func (c *Conn) writePump() {
 				return
 			}
 		case <-ticker.C: // 服务端心跳 channel
+			if wrote || c.out.hasItems() {
+				wrote = false
+				idleTicks = 0
+			} else if idleTicks++; idleTicks >= idleLimit && c.out.shrink() {
+				idleTicks = 0 // 空闲缩容：连续多个心跳周期既无消息写出且队列为空时，释放 out 底层切片
+			}
+
 			// 已进入关闭流程时不再续期与探活
 			if c.IsClosing() {
 				continue
 			}
+
 			// 集群续期：同时校验注册记录是否存在、用户槽位是否仍归属本连接
 			ok, err := c.hub.registry.Renew(context.Background(), c.Meta())
 			switch {
@@ -326,6 +340,7 @@ func (c *Conn) consumeJobs() {
 		if c.jobs.hasItems() && c.tryAcquireSlot() {
 			continue
 		}
+		c.jobs.shrink() // 队列已排空且没有后续工作，归还突发期间增长的底层切片
 		return
 	}
 }
