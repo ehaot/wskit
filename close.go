@@ -96,7 +96,7 @@ func (h *Hub) remove(c *Conn) {
 	case closeGraceful:
 		done := make(chan struct{})
 		go func() { // 新开协程等待已入队消息处理完，让等待与超时监听能同时进行
-			c.workers.Wait()
+			c.workerWG.Wait()
 			close(done)
 		}()
 
@@ -164,7 +164,7 @@ func (h *Hub) flushClose(c *Conn, payload []byte) {
 // wait 是否等待连接所有已入队消息处理完，默认等待
 func (h *Hub) invokeClose(c *Conn, wait ...bool) {
 	if len(wait) == 0 || wait[0] {
-		c.workers.Wait()
+		c.workerWG.Wait()
 	}
 	h.invoke(c, "OnClose", h.hooks.OnClose)
 	h.wg.Done()

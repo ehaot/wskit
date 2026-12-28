@@ -38,7 +38,7 @@ type Conn struct {
 
 	out         queue[Message] // 待写出的消息队列，上限取自 [Config.SendQueueSize]
 	jobs        queue[job]     // 待处理的客户端消息队列，上限取自 [Config.HandlerQueueSize]
-	workers     sync.WaitGroup // 仅用于关闭时等待运行中的 worker 退出
+	workerWG    sync.WaitGroup // 记录运行中的 worker 协程，仅用于关闭时等待其退出
 	workerCnt   atomic.Int32   // 当前占用消费槽位的 worker 数量，上限为 [Config.HandlerConcurrency]
 	queuedBytes atomic.Int64   // 记录 jobs 中尚未处理的消息累计字节数，用于按字节上限判定慢消费者，上限为 [Config.HandlerQueueBytes]
 
@@ -62,6 +62,7 @@ func newConn(h *Hub, ws *websocket.Conn, r *http.Request, userID, clientType str
 		writeDone:  make(chan struct{}),
 	}
 	c.out.init(h.cfg.SendQueueSize, 0)
+	c.out.enableNotify()
 	c.jobs.init(h.cfg.HandlerQueueSize, 0)
 
 	// 开启多 tab 时解析标签页 ID
@@ -276,7 +277,7 @@ func (c *Conn) enqueue(j job) bool {
 
 	if c.jobs.tryPush(j) {
 		if c.tryAcquireSlot() {
-			c.workers.Add(1)
+			c.workerWG.Add(1)
 			go c.consumeJobs()
 		}
 		return true
@@ -307,7 +308,7 @@ func (c *Conn) tryAcquireSlot() bool {
 
 // 消费 job 队列中的消息
 func (c *Conn) consumeJobs() {
-	defer c.workers.Done()
+	defer c.workerWG.Done()
 
 	limit := c.hub.cfg.HandlerQueueBytes
 	for {
