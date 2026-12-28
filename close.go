@@ -121,8 +121,8 @@ func (h *Hub) remove(c *Conn) {
 			_ = c.ws.Close()
 
 			// 等待 writePump 退出
-			<-c.writeDone
-			h.reportAborted(c)
+			wf := <-c.writeDone
+			h.reportAborted(c, wf)
 
 			go func() { // 新开协程继续等待已入队消息处理完
 				<-done
@@ -142,8 +142,8 @@ func (h *Hub) remove(c *Conn) {
 		close(c.writeStop)
 		// 先关 socket 打断可能卡住的 WriteMessage，再等写协程退出
 		_ = c.ws.Close()
-		<-c.writeDone
-		h.reportAborted(c)
+		wf := <-c.writeDone
+		h.reportAborted(c, wf)
 		go h.invokeClose(c)
 	}
 }
@@ -154,9 +154,9 @@ func (h *Hub) flushClose(c *Conn, payload []byte) {
 	c.out.pushForce(Message{Type: websocket.CloseMessage, Data: payload})
 
 	// 等 writePump 把关闭帧真正写出后再释放 socket，避免把关闭帧截断
-	<-c.writeDone
+	wf := <-c.writeDone
 	_ = c.ws.Close()
-	h.reportAborted(c)
+	h.reportAborted(c, wf)
 }
 
 // 调用 OnClose 回调并释放 WaitGroup
@@ -171,13 +171,11 @@ func (h *Hub) invokeClose(c *Conn, wait ...bool) {
 }
 
 // 把 out 中未写出的消息上报给业务侧，即调用 OnSendAborted 回调
-func (h *Hub) reportAborted(c *Conn) {
+func (h *Hub) reportAborted(c *Conn, failed *writeFailure) {
 	fn := h.hooks.OnSendAborted
 	if fn == nil {
 		return
 	}
-	failed := c.writeFail
-	c.writeFail = nil
 
 	var dropped []Message
 	if n := c.out.len(); n > 0 {

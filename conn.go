@@ -14,12 +14,6 @@ import (
 // 所有连接共享的心跳响应内容，只读，禁止修改
 var pongPayload = []byte("PONG")
 
-// job 表示投递给每连接 worker 处理的客户端消息
-type job struct {
-	msgType int
-	data    []byte
-}
-
 // writeFailure 记录首个写失败的业务消息
 type writeFailure struct {
 	msg Message
@@ -36,8 +30,8 @@ type Conn struct {
 	ws  *websocket.Conn
 	hub *Hub
 
-	out         queue[Message] // 待写出的消息队列，上限取自 [Config.SendQueueSize]
-	jobs        queue[job]     // 待处理的客户端消息队列，上限取自 [Config.HandlerQueueSize]
+	out         queue          // 待写出的消息队列，上限取自 [Config.SendQueueSize]
+	jobs        queue          // 待处理的客户端消息队列，上限取自 [Config.HandlerQueueSize]
 	workerWG    sync.WaitGroup // 记录运行中的 worker 协程，仅用于关闭时等待其退出
 	workerCnt   atomic.Int32   // 当前占用消费槽位的 worker 数量，上限为 [Config.HandlerConcurrency]
 	queuedBytes atomic.Int64   // 记录 jobs 中尚未处理的消息累计字节数，用于按字节上限判定慢消费者，上限为 [Config.HandlerQueueBytes]
@@ -45,8 +39,7 @@ type Conn struct {
 	sendClosed atomic.Bool               // 表示是否仍允许向客户端发送消息
 	closeState atomic.Pointer[closeInfo] // 关闭状态，nil 表示未关闭
 	writeStop  chan struct{}             // 用于通知 writePump 立即退出
-	writeDone  chan struct{}             // writePump 退出后关闭，表示写侧已结束
-	writeFail  *writeFailure             // 首个写失败的业务消息
+	writeDone  chan *writeFailure        // writePump 退出时保存写失败结果(正常为 nil)并关闭，表示写侧已结束
 
 	keys sync.Map // 连接级自定义数据
 }
@@ -59,11 +52,11 @@ func newConn(h *Hub, ws *websocket.Conn, r *http.Request, userID, clientType str
 		hub:        h,
 		ws:         ws,
 		writeStop:  make(chan struct{}),
-		writeDone:  make(chan struct{}),
+		writeDone:  make(chan *writeFailure, 1),
 	}
-	c.out.init(h.cfg.SendQueueSize, 0)
+	c.out.init(h.cfg.SendQueueSize)
 	c.out.enableNotify()
-	c.jobs.init(h.cfg.HandlerQueueSize, 0)
+	c.jobs.init(h.cfg.HandlerQueueSize)
 
 	// 开启多 tab 时解析标签页 ID
 	if h.cfg.enabledMultiTab(clientType) {
@@ -176,8 +169,8 @@ func (c *Conn) writePump() {
 			_ = c.ws.SetWriteDeadline(time.Now().Add(c.hub.cfg.WriteDeadline))
 			if err := c.ws.WriteMessage(m.Type, m.Data); err != nil {
 				if m.isDataFrame() { // 只记录业务帧，关闭帧写失败不算业务消息
-					c.writeFail = &writeFailure{msg: m, err: err}
 					c.failWrite("write message failed", err)
+					c.writeDone <- &writeFailure{msg: m, err: err}
 				} else {
 					c.failWrite("write close frame failed", err)
 				}
@@ -268,15 +261,15 @@ func (c *Conn) readPump() {
 			_ = c.SendTextRaw(pongPayload)
 			continue
 		}
-		if !c.enqueue(job{msgType: msgType, data: data}) {
+		if !c.enqueue(Message{Type: msgType, Data: data}) {
 			return
 		}
 	}
 }
 
-// 把消息加入 job 队列中
-func (c *Conn) enqueue(j job) bool {
-	size := int64(len(j.data))
+// 把消息加入 jobs 队列中
+func (c *Conn) enqueue(m Message) bool {
+	size := int64(len(m.Data))
 	limit := c.hub.cfg.HandlerQueueBytes
 
 	// 先按字节预留额度，再尝试入队，超限则回滚
@@ -289,7 +282,7 @@ func (c *Conn) enqueue(j job) bool {
 		return false
 	}
 
-	if c.jobs.tryPush(j) {
+	if c.jobs.tryPush(m) {
 		if c.tryAcquireSlot() {
 			c.workerWG.Add(1)
 			go c.consumeJobs()
@@ -320,18 +313,18 @@ func (c *Conn) tryAcquireSlot() bool {
 	}
 }
 
-// 消费 job 队列中的消息
+// 消费 jobs 队列中的消息
 func (c *Conn) consumeJobs() {
 	defer c.workerWG.Done()
 
 	limit := c.hub.cfg.HandlerQueueBytes
 	for {
-		j, ok := c.jobs.tryPop()
+		m, ok := c.jobs.tryPop()
 		if ok {
 			if limit > 0 { // 出队即释放该消息占用的字节额度
-				c.queuedBytes.Add(-int64(len(j.data)))
+				c.queuedBytes.Add(-int64(len(m.Data)))
 			}
-			c.dispatch(j)
+			c.dispatch(m)
 			continue
 		}
 
@@ -346,19 +339,19 @@ func (c *Conn) consumeJobs() {
 }
 
 // 分发消息
-func (c *Conn) dispatch(j job) {
+func (c *Conn) dispatch(m Message) {
 	defer c.hub.recoverHook(c, "handler")
 
 	// 二进制帧，原样交给业务回调
-	if j.msgType != websocket.TextMessage {
+	if m.Type != websocket.TextMessage {
 		if c.hub.hooks.OnBinaryMessage != nil {
-			c.hub.hooks.OnBinaryMessage(c, j.data)
+			c.hub.hooks.OnBinaryMessage(c, m.Data)
 		}
 		return
 	}
 
 	// 文本帧：先解码信封，判断是否路由格式
-	route, data, routed := decodeEnvelope(j.data)
+	route, data, routed := decodeEnvelope(m.Data)
 	if routed {
 		if handler := c.hub.router.lookup(route); handler != nil {
 			ctx := c.hub.getContext(c, route, data)
@@ -375,6 +368,6 @@ func (c *Conn) dispatch(j job) {
 
 	// 原始格式
 	if c.hub.hooks.OnMessage != nil {
-		c.hub.hooks.OnMessage(c, j.data)
+		c.hub.hooks.OnMessage(c, m.Data)
 	}
 }
