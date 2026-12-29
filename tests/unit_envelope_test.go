@@ -109,8 +109,8 @@ func TestUnitEnvelopeDetection(t *testing.T) {
 
 // TestUnitEnvelopeEmptyRouter 覆盖路由表为空时的文本帧分发：
 // 1) 未设置 OnUnrouted 时所有文本帧(含带 route 格式)都作为原始消息交给 OnMessage
-// 2) 设置了 OnUnrouted 时仍解析信封，带 route 帧进入 OnUnrouted，原始帧进入 OnMessage
-// 3) 仅设置 OnUnrouted 时带 route 帧进入 OnUnrouted，原始帧不触发任何回调
+// 2) 同时设置 OnUnrouted 时仍跳过信封解析，所有文本帧进入 OnMessage，OnUnrouted 不触发
+// 3) 仅设置 OnUnrouted 时文本帧被忽略且不触发 OnUnrouted
 // 4) 无任何回调时不 panic 且连接保持可用
 func TestUnitEnvelopeEmptyRouter(t *testing.T) {
 	t.Run("raw-fallback", func(t *testing.T) {
@@ -147,8 +147,8 @@ func TestUnitEnvelopeEmptyRouter(t *testing.T) {
 		}
 	})
 
-	t.Run("keep-on-unrouted", func(t *testing.T) {
-		rawCh := make(chan string, 1)
+	t.Run("ignore-unrouted-when-empty", func(t *testing.T) {
+		rawCh := make(chan string, 2)
 		unroutedCh := make(chan routedHit, 1)
 		_, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
 			OnMessage: func(_ *wskit.Conn, data []byte) { rawCh <- string(data) },
@@ -161,33 +161,26 @@ func TestUnitEnvelopeEmptyRouter(t *testing.T) {
 		ws := dialWS(t, url)
 		defer func() { _ = ws.Close() }()
 
-		if err := ws.WriteMessage(websocket.TextMessage, []byte(`{"route":"/missing","data":1}`)); err != nil {
-			t.Fatalf("write: %v", err)
+		frames := []string{`{"route":"/missing","data":1}`, `raw`}
+		for _, frame := range frames {
+			if err := ws.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+		}
+		for _, want := range frames {
+			select {
+			case got := <-rawCh:
+				if got != want {
+					t.Fatalf("OnMessage 收到 %q, want %q", got, want)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("OnMessage 未收到 %q", want)
+			}
 		}
 		select {
 		case got := <-unroutedCh:
-			if got.route != "/missing" || got.data != "1" {
-				t.Fatalf("OnUnrouted 收到 %+v", got)
-			}
-		case <-time.After(3 * time.Second):
-			t.Fatal("OnUnrouted 未回调")
-		}
-		select {
-		case got := <-rawCh:
-			t.Fatalf("带 route 的帧不应进入 OnMessage，收到 %q", got)
+			t.Fatalf("路由表为空时不应触发 OnUnrouted，收到 %+v", got)
 		case <-time.After(100 * time.Millisecond):
-		}
-
-		if err := ws.WriteMessage(websocket.TextMessage, []byte(`raw`)); err != nil {
-			t.Fatalf("write: %v", err)
-		}
-		select {
-		case got := <-rawCh:
-			if got != "raw" {
-				t.Fatalf("OnMessage 收到 %q, want raw", got)
-			}
-		case <-time.After(3 * time.Second):
-			t.Fatal("原始帧未进入 OnMessage")
 		}
 	})
 
@@ -203,26 +196,15 @@ func TestUnitEnvelopeEmptyRouter(t *testing.T) {
 		ws := dialWS(t, url)
 		defer func() { _ = ws.Close() }()
 
-		// 原始帧没有 OnMessage 回调，应被丢弃而不是触发 OnUnrouted
-		if err := ws.WriteMessage(websocket.TextMessage, []byte(`plain`)); err != nil {
-			t.Fatalf("write: %v", err)
-		}
-		select {
-		case got := <-unroutedCh:
-			t.Fatalf("原始帧不应触发 OnUnrouted，收到 %+v", got)
-		case <-time.After(100 * time.Millisecond):
-		}
-
-		if err := ws.WriteMessage(websocket.TextMessage, []byte(`{"route":"/missing","data":2}`)); err != nil {
-			t.Fatalf("write: %v", err)
-		}
-		select {
-		case got := <-unroutedCh:
-			if got.route != "/missing" || got.data != "2" {
-				t.Fatalf("OnUnrouted 收到 %+v", got)
+		for _, frame := range []string{`plain`, `{"route":"/missing","data":2}`} {
+			if err := ws.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+				t.Fatalf("write: %v", err)
 			}
-		case <-time.After(3 * time.Second):
-			t.Fatal("OnUnrouted 未回调")
+		}
+		select {
+		case got := <-unroutedCh:
+			t.Fatalf("路由表为空时不应触发 OnUnrouted，收到 %+v", got)
+		case <-time.After(100 * time.Millisecond):
 		}
 	})
 

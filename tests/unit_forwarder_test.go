@@ -480,7 +480,7 @@ func TestUnitHandleForwarded(t *testing.T) {
 }
 
 // TestUnitForwardedQueueFullReported 校验接收端转发投递遇到发送队列满时：
-// 聚合错误可通过 errors.Is 识别 ErrSendQueueFull，且同一条 payload 只上报一次
+// 聚合错误可通过 errors.Is 识别 ErrQueueFull，且同一条 payload 只上报一次
 func TestUnitForwardedQueueFullReported(t *testing.T) {
 	errCh := make(chan error, 4)
 	hub, url, conns, stop := startHubBlockingWriteWithConfig(t,
@@ -518,8 +518,8 @@ func TestUnitForwardedQueueFullReported(t *testing.T) {
 
 	select {
 	case err := <-errCh:
-		if !errors.Is(err, wskit.ErrSendQueueFull) {
-			t.Fatalf("上报错误 = %v, want ErrSendQueueFull", err)
+		if !errors.Is(err, wskit.ErrQueueFull) {
+			t.Fatalf("上报错误 = %v, want ErrQueueFull", err)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("等待转发投递失败上报超时")

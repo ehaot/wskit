@@ -6,7 +6,7 @@ import (
 
 // Send 把消息放入发送队列
 //
-// 队列满时立即返回 [ErrSendQueueFull]，不阻塞调用方
+// 队列满时立即返回 [ErrQueueFull]，不阻塞调用方
 func (c *Conn) Send(m Message) error {
 	if !m.isDataFrame() {
 		return ErrInvalidMessageType
@@ -15,10 +15,7 @@ func (c *Conn) Send(m Message) error {
 		return ErrConnClosed
 	}
 	// 与拆除存在极窄竞态：若入队正好落在连接关闭清理时排空 out 之后，本条消息会静默丢失
-	if !c.out.tryPush(m) {
-		return ErrSendQueueFull
-	}
-	return nil
+	return c.out.tryPush(m, 0)
 }
 
 // SendText 发送文本消息

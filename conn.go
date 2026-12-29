@@ -30,11 +30,10 @@ type Conn struct {
 	ws  *websocket.Conn
 	hub *Hub
 
-	out         queue          // 待写出的消息队列，上限取自 [Config.SendQueueSize]
-	jobs        queue          // 待处理的客户端消息队列，上限取自 [Config.HandlerQueueSize]
-	workerWG    sync.WaitGroup // 记录运行中的 worker 协程，仅用于关闭时等待其退出
-	workerCnt   atomic.Int32   // 当前占用消费槽位的 worker 数量，上限为 [Config.HandlerConcurrency]
-	queuedBytes atomic.Int64   // 记录 jobs 中尚未处理的消息累计字节数，用于按字节上限判定慢消费者，上限为 [Config.HandlerQueueBytes]
+	out       queue          // 待写出的消息队列，上限取自 [Config.SendQueueSize]
+	jobs      queue          // 待处理的客户端消息队列，上限取自 [Config.HandlerQueueSize]
+	workerWG  sync.WaitGroup // 记录运行中的 worker 协程，仅用于关闭时等待其退出
+	workerCnt atomic.Int32   // 当前占用消费槽位的 worker 数量，上限为 [Config.HandlerConcurrency]
 
 	sendClosed atomic.Bool               // 表示是否仍允许向客户端发送消息
 	closeState atomic.Pointer[closeInfo] // 关闭状态，nil 表示未关闭
@@ -157,27 +156,36 @@ func (c *Conn) writePump() {
 	idleTicks := 0 // 连续空闲的心跳周期数
 	wrote := false // 本心跳周期内是否写出过消息
 
-	renewMiss := 0 // 连续续期未命中次数
+	renewMiss := 0      // 连续续期未命中次数
+	const maxDrain = 16 // 单次唤醒最多连续写出的消息数，避免饿死心跳和关闭通知
 	for {
 		select {
 		case <-c.out.ready(): // 写消息的 channel
-			m, ok := c.out.tryPop()
-			if !ok {
-				continue
-			}
-			wrote = true
-			_ = c.ws.SetWriteDeadline(time.Now().Add(c.hub.cfg.WriteDeadline))
-			if err := c.ws.WriteMessage(m.Type, m.Data); err != nil {
-				if m.isDataFrame() { // 只记录业务帧，关闭帧写失败不算业务消息
-					c.failWrite("write message failed", err)
-					c.writeDone <- &writeFailure{msg: m, err: err}
-				} else {
-					c.failWrite("write close frame failed", err)
+			drained := 0
+			for drained < maxDrain {
+				m, ok := c.out.tryPop()
+				if !ok {
+					break
 				}
-				return
+				drained++
+				wrote = true
+				_ = c.ws.SetWriteDeadline(time.Now().Add(c.hub.cfg.WriteDeadline))
+				if err := c.ws.WriteMessage(m.Type, m.Data); err != nil {
+					if m.isDataFrame() { // 只记录业务帧，关闭帧写失败不算业务消息
+						c.failWrite("write message failed", err)
+						c.writeDone <- &writeFailure{msg: m, err: err}
+					} else {
+						c.failWrite("write close frame failed", err)
+					}
+					return
+				}
+				if m.Type == websocket.CloseMessage {
+					return
+				}
 			}
-			if m.Type == websocket.CloseMessage {
-				return
+			// 达到单轮上限时可能仍有积压，补投令牌后回到 select，让心跳和关闭信号有机会被处理
+			if drained == maxDrain && c.out.hasItems() {
+				c.out.wakeNotEmpty()
 			}
 		case <-ticker.C: // 服务端心跳 channel
 			if wrote || c.out.hasItems() {
@@ -261,41 +269,19 @@ func (c *Conn) readPump() {
 			_ = c.SendTextRaw(pongPayload)
 			continue
 		}
-		if !c.enqueue(Message{Type: msgType, Data: data}) {
+		// 把消息加入 jobs 队列中
+		if err = c.jobs.tryPush(Message{Type: msgType, Data: data}, c.hub.cfg.HandlerQueueBytes); err != nil {
+			// 按慢消费者关闭连接并上报报错
+			if c.beginClose(closeForced, CloseCodeSlowConsumer, err.Error()) {
+				c.hub.reportError(c, err, "close slow connection")
+			}
 			return
 		}
-	}
-}
-
-// 把消息加入 jobs 队列中
-func (c *Conn) enqueue(m Message) bool {
-	size := int64(len(m.Data))
-	limit := c.hub.cfg.HandlerQueueBytes
-
-	// 先按字节预留额度，再尝试入队，超限则回滚
-	if limit > 0 && c.queuedBytes.Add(size) > limit {
-		c.queuedBytes.Add(-size)
-		// 按慢消费者关闭连接并上报报错
-		if c.beginClose(closeForced, CloseCodeSlowConsumer, "byte-limit") {
-			c.hub.reportError(c, ErrSlowConsumer, "byte-limit close slow connection")
-		}
-		return false
-	}
-
-	if c.jobs.tryPush(m) {
 		if c.tryAcquireSlot() {
 			c.workerWG.Add(1)
 			go c.consumeJobs()
 		}
-		return true
 	}
-	if limit > 0 {
-		c.queuedBytes.Add(-size)
-	}
-	if c.beginClose(closeForced, CloseCodeSlowConsumer, "queue-full") {
-		c.hub.reportError(c, ErrSlowConsumer, "queue-full close slow connection")
-	}
-	return false
 }
 
 // 尝试为当前连接申请一个消费槽位
@@ -317,18 +303,14 @@ func (c *Conn) tryAcquireSlot() bool {
 func (c *Conn) consumeJobs() {
 	defer c.workerWG.Done()
 
-	limit := c.hub.cfg.HandlerQueueBytes
 	for {
 		m, ok := c.jobs.tryPop()
 		if ok {
-			if limit > 0 { // 出队即释放该消息占用的字节额度
-				c.queuedBytes.Add(-int64(len(m.Data)))
-			}
 			c.dispatch(m)
 			continue
 		}
 
-		// 队列为空：先释放槽位再复查队列，避免与 enqueue 的入队和抢槽位形成丢失唤醒窗口
+		// 队列为空：先释放槽位再复查队列，避免与 readPump 的入队和抢槽位形成丢失唤醒窗口
 		c.workerCnt.Add(-1)
 		if c.jobs.hasItems() && c.tryAcquireSlot() {
 			continue

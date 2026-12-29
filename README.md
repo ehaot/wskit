@@ -235,7 +235,7 @@ type IForwarder interface {
 | `hub.SendFilter(msg, pred)` | 仅向本机满足条件的连接发送 |
 | `hub.SendAll(msg)` | 向集群全部连接广播 |
 
-单条发送失败时返回 `ErrSendQueueFull` / `ErrConnClosed` / `ErrConnNotFound` 等哨兵错误；批量发送返回聚合错误，可用 `errors.Is` 判断上述哨兵错误，用 `errors.As` 取出底层原始错误。
+单条发送失败时返回 `ErrQueueFull` / `ErrConnClosed` / `ErrConnNotFound` 等哨兵错误；批量发送返回聚合错误，可用 `errors.Is` 判断上述哨兵错误，用 `errors.As` 取出底层原始错误。
 
 `Send` 返回 nil 只代表消息已进入发送队列，**不代表已经写出或客户端已收到**。
 

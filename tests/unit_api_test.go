@@ -81,7 +81,8 @@ func TestUnitErrorsAndCloseCodes(t *testing.T) {
 	errs := []error{
 		wskit.ErrClosed,
 		wskit.ErrConnClosed,
-		wskit.ErrSendQueueFull,
+		wskit.ErrQueueFull,
+		wskit.ErrQueueByteLimit,
 		wskit.ErrConnNotFound,
 	}
 	for i := range errs {

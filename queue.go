@@ -17,6 +17,7 @@ type queue struct {
 	buf      []Message     // 队列元素列表，buf[head:] 为有效元素
 	head     int           // 队头下标，表示 buf 中第一个有效元素的索引
 	limit    int           // 最大元素数，<= 0 表示无界
+	bytes    int64         // 记录队列中待消费消息的累计字节数
 	notEmpty chan struct{} // 非空令牌，唤醒等待消费的协程
 }
 
@@ -51,24 +52,48 @@ func (q *queue) ready() <-chan struct{} {
 	return q.notEmpty
 }
 
-// 尝试入队，队列已满时返回 false
-func (q *queue) tryPush(v Message) bool {
+// 尝试按消息条数和累计字节上限入队
+//
+// 队列条数达到上限返回 ErrQueueFull，累计字节超过上限返回 ErrQueueByteLimit
+func (q *queue) tryPush(v Message, byteLimit int64) error {
+	size := int64(len(v.Data))
 	q.mu.Lock()
-	defer q.mu.Unlock()
-	return q.push(v, 0)
+	if byteLimit > 0 && q.bytes+size > byteLimit {
+		q.mu.Unlock()
+		return ErrQueueByteLimit
+	}
+	ok, wake := q.push(v, 0)
+	if !ok {
+		q.mu.Unlock()
+		return ErrQueueFull
+	}
+	if byteLimit > 0 {
+		q.bytes += size
+	}
+	q.mu.Unlock()
+	if wake {
+		q.wakeNotEmpty()
+	}
+	return nil
 }
 
-// 强制入队，忽略上限，仅供关闭帧等必须入队的控制消息使用
+// 强制入队，忽略上限，仅供 out 队列关闭帧，必须入队的控制消息使用
+//
+// 不得用于启用字节计数的队列，否则未计入 bytes 的消息出队时会导致字节统计失真
 func (q *queue) pushForce(v Message) {
 	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.push(v, 1)
+	_, _ = q.push(v, 1)
+	q.mu.Unlock()
+	// 关闭帧需要尽快写出，无条件唤醒
+	q.wakeNotEmpty()
 }
 
 // 把消息入队，若队列已满则扩容；extra 为允许超出 limit 的临时槽位数
-func (q *queue) push(v Message, extra int) bool {
+//
+// 返回是否入队成功以及是否需要唤醒消费协程
+func (q *queue) push(v Message, extra int) (bool, bool) {
 	if extra == 0 && q.full() {
-		return false
+		return false, false
 	}
 	wasEmpty := q.len() == 0
 	if q.head > 0 && len(q.buf) == cap(q.buf) {
@@ -83,32 +108,30 @@ func (q *queue) push(v Message, extra int) bool {
 		q.grow(extra)
 	}
 	q.buf = append(q.buf, v)
-	if wasEmpty {
-		q.wakeNotEmpty()
-	}
-	return true
+	return true, wasEmpty
 }
 
 // 尝试出队，队列为空时返回 false
 //
-// 取出后会清零对应槽位引用；若仍有剩余元素则补投非空令牌，保证下一轮 select 可继续消费
+// 取出后会清零对应槽位引用；若队列维护了累计字节数(q.bytes > 0)，按消息长度扣减
 func (q *queue) tryPop() (Message, bool) {
 	q.mu.Lock()
-	defer q.mu.Unlock()
-
-	var zero Message
 	if q.head == len(q.buf) { // 表示已消费完队列所有元素，队列为空
-		return zero, false
+		q.mu.Unlock()
+		return Message{}, false
 	}
 	v := q.buf[q.head]
-	q.buf[q.head] = zero
+	q.buf[q.head] = Message{}
 	q.head++
+	if q.bytes > 0 { // 出队即释放该消息占用的字节额度
+		q.bytes -= int64(len(v.Data))
+	}
 	if q.head == len(q.buf) {
 		q.buf = q.buf[:0] // 已消费完队列所有元素，清空队列
 		q.head = 0
-	} else {
-		q.wakeNotEmpty() // 还有剩余元素，重新投放令牌保证下一轮 select 可继续消费
+		q.bytes = 0
 	}
+	q.mu.Unlock()
 	return v, true
 }
 
@@ -121,6 +144,7 @@ func (q *queue) popAll() []Message {
 	if n <= 0 {
 		q.buf = q.buf[:0]
 		q.head = 0
+		q.bytes = 0
 		return nil
 	}
 	out := make([]Message, n)
@@ -128,6 +152,7 @@ func (q *queue) popAll() []Message {
 	clear(q.buf)
 	q.buf = q.buf[:0]
 	q.head = 0
+	q.bytes = 0
 	return out
 }
 
@@ -158,14 +183,14 @@ func (q *queue) grow(extra int) {
 // 收缩后不立即重新分配，下次入队时按默认初始容量重新惰性分配
 func (q *queue) shrink() bool {
 	q.mu.Lock()
-	defer q.mu.Unlock()
-
-	n := cap(q.buf)
-	if q.len() != 0 || n == 0 || n < queueShrinkCap {
+	if n := cap(q.buf); n == 0 || n < queueShrinkCap || q.len() != 0 {
+		q.mu.Unlock()
 		return false
 	}
 	q.buf = nil
 	q.head = 0
+	q.bytes = 0
+	q.mu.Unlock()
 	return true
 }
 
@@ -177,8 +202,9 @@ func (q *queue) len() int {
 // 返回队列当前是否存在待消费元素(并发安全)
 func (q *queue) hasItems() bool {
 	q.mu.Lock()
-	defer q.mu.Unlock()
-	return q.len() > 0
+	has := q.len() > 0
+	q.mu.Unlock()
+	return has
 }
 
 // 判断队列是否已满

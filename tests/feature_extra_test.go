@@ -683,7 +683,7 @@ func TestFeatureCloseDuringUpgradeStorm(t *testing.T) {
 	}
 }
 
-// TestFeatureSendQueueFull 校验发送队列满时 Send 立即返回 ErrSendQueueFull：
+// TestFeatureSendQueueFull 校验发送队列满时 Send 立即返回 ErrQueueFull：
 // 批量发送 API 的聚合错误可用 errors.Is 识别该原因，且发送失败不会关闭连接
 func TestFeatureSendQueueFull(t *testing.T) {
 	hub, url, conns, stop := startHubBlockingWriteWithConfig(t,
@@ -704,14 +704,14 @@ func TestFeatureSendQueueFull(t *testing.T) {
 	if err := c.SendText("q1"); err != nil {
 		t.Fatalf("SendText(q1): %v", err)
 	}
-	if err := c.SendText("q2"); !errors.Is(err, wskit.ErrSendQueueFull) {
-		t.Fatalf("队列满 Send err = %v, want ErrSendQueueFull", err)
+	if err := c.SendText("q2"); !errors.Is(err, wskit.ErrQueueFull) {
+		t.Fatalf("队列满 Send err = %v, want ErrQueueFull", err)
 	}
 
 	// 批量发送的聚合错误同样能识别出队列满
 	err := hub.SendUser("u1", wskit.Text("q3"))
-	if !errors.Is(err, wskit.ErrSendQueueFull) {
-		t.Fatalf("SendUser err = %v, want ErrSendQueueFull", err)
+	if !errors.Is(err, wskit.ErrQueueFull) {
+		t.Fatalf("SendUser err = %v, want ErrQueueFull", err)
 	}
 	if err == nil || !strings.Contains(err.Error(), "queueFull=1") {
 		t.Fatalf("聚合错误文本 = %v, want 含 queueFull=1", err)

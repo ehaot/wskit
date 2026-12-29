@@ -11,14 +11,14 @@ var (
 	ErrClosed = errors.New("hub is closed")
 	// ErrConnClosed 表示目标连接已关闭
 	ErrConnClosed = errors.New("connection is closed")
-	// ErrSendQueueFull 表示连接的发送队列已满，消息被丢弃
-	ErrSendQueueFull = errors.New("send queue is full")
+	// ErrQueueFull 表示队列已满，消息未入队
+	ErrQueueFull = errors.New("queue is full")
+	// ErrQueueByteLimit 表示队列中消息累计字节数超过上限，消息未入队
+	ErrQueueByteLimit = errors.New("queue byte limit exceeded")
 	// ErrInvalidMessageType 表示消息类型不是文本帧或二进制帧
 	ErrInvalidMessageType = errors.New("invalid message type")
 	// ErrConnNotFound 表示连接不存在或已不在连接池中
 	ErrConnNotFound = errors.New("connection not found")
-	// ErrSlowConsumer 表示连接待处理消息积压超过上限，被服务端作为慢消费者主动关闭
-	ErrSlowConsumer = errors.New("slow consumer")
 )
 
 const (
@@ -35,7 +35,7 @@ const (
 // errSummary 汇总一次批量操作的失败原因
 type errSummary struct {
 	closed    int   // ErrConnClosed 次数
-	queueFull int   // ErrSendQueueFull 次数
+	queueFull int   // ErrQueueFull 次数
 	notFound  int   // ErrConnNotFound 次数
 	invalid   int   // ErrInvalidMessageType 次数
 	other     int   // 其它错误次数(registry / forwarder 等)
@@ -81,7 +81,7 @@ func (s errSummary) Is(target error) bool {
 	switch target {
 	case ErrConnClosed:
 		return s.closed > 0
-	case ErrSendQueueFull:
+	case ErrQueueFull:
 		return s.queueFull > 0
 	case ErrConnNotFound:
 		return s.notFound > 0
@@ -100,7 +100,7 @@ func (s *errSummary) add(err error) {
 	case err == nil:
 	case errors.Is(err, ErrConnClosed):
 		s.closed++
-	case errors.Is(err, ErrSendQueueFull):
+	case errors.Is(err, ErrQueueFull):
 		s.queueFull++
 	case errors.Is(err, ErrConnNotFound):
 		s.notFound++
