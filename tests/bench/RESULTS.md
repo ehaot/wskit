@@ -1177,3 +1177,68 @@ wsl -u root bash -lc "OUT=/root/compare-results-head1228 STAGES='10000 50000 100
 wsl -u root bash -lc "OUT=/root/compare-results-head1228 bash /mnt/d/LYHarry/wskitnew/tests/compare/run_phase3.sh"
 wsl -u root bash -lc "OUT=/root/compare-results-head1228 SCALE_SPECS='wskit:300000 melody:300000 centrifuge:300000' SETTLE=45 bash /mnt/d/LYHarry/wskitnew/tests/compare/run_scale_light.sh"
 ```
+
+## 19. 四项热路径优化 A/B 实测（2026-12-29，基线 `11b68d3` → 当前 HEAD）
+
+> 优化项：① writePump 唤醒后循环排空 out 队列（单次最多 16 条）；② queue 唤醒操作移出队列锁；③ queuedBytes 原子操作合并进 jobs 队列锁；④ 无路由时跳过信封扫描/解析。
+> 环境：WSL2 Ubuntu，20 vCPU（i5-13500），Go 1.26.5 linux/amd64；客户端与服务端分别运行于独立进程。
+> 方法：基准代码见 `tests/bench/bench_opt_test.go`（内存分配/执行效率为进程内口径，CPU 为 `GetProcessTimes`/`getrusage` 测得的进程 CPU）；另用 `tests/compare` 服务端统计端点测服务端单独 CPU/mallocs（`getrusage`）。
+
+### 19.1 专项基准（进程内，5 轮 × 3 次采样取中位数）
+
+| 用例 | 指标 | 基线 | 优化后 | 变化 |
+|---|---|---:|---:|---:|
+| `BenchmarkOptRecvRawJSONNoRoute`（无路由 JSON 接收） | msg/s | 1,191,136 | 1,192,149 | +0.1% |
+| | cpu-ns/msg | 5,904 | 5,475 | **-7.3%** |
+| | B/msg / allocs/msg | 616.3 / 3.072 | 613.8 / 3.083 | -0.4% / +0.4% |
+| `BenchmarkOptRecvRawText`（纯文本接收） | msg/s | 1,292,502 | 1,314,948 | +1.7% |
+| | cpu-ns/msg | 5,041 | 4,923 | **-2.3%** |
+| | B/msg / allocs/msg | 620.4 / 3.071 | 620.2 / 3.075 | -0.0% / +0.1% |
+| `BenchmarkOptSendConnConcurrent`（单连接 8 生产者并发 Send） | msg/s | 375,231 | 393,078 | **+4.8%** |
+| | ns/msg | 2,665 | 2,544 | **-4.5%** |
+| | cpu-ns/msg | 6,272 | 6,065 | **-3.3%** |
+| | B/msg / allocs/msg | 520.1 / 2.002 | 520.1 / 2.002 | 0% / 0% |
+| `BenchmarkOptSendMultiBurst`（32 连接批量突发） | msg/s | 1,677,164 | 1,790,030 | **+6.7%** |
+| | ns/msg | 596.2 | 558.6 | **-6.3%** |
+| | cpu-ns/msg | 5,284 | 4,639 | **-12.2%** |
+| | B/msg / allocs/msg | 525.0 / 2.001 | 530.9 / 2.001 | +1.1% / 0% |
+
+- 信封跳过收益集中在 JSON 接收路径：JSON 接收 cpu-ns/msg **-7.3%**，同结构纯文本接收为 **-2.3%**，差值约 5 个百分点对应无路由跳过信封扫描。
+- 写路径收益体现在突发与并发发送：批量突发吞吐 **+6.7%**、CPU **-12.2%**；单连接多生产者并发发送吞吐 **+4.8%**、CPU **-3.3%**（writePump 排空 + 唤醒移出锁 + 出队减少补投令牌）。
+- 内存分配强度基本不变：四项用例 B/msg 变化在 ±1% 内，allocs/msg 变化 ≤0.4%。
+
+### 19.2 服务端单进程口径（`tests/compare` 回显，服务端 `cpuSec`/`mallocs` 前后差值）
+
+| 场景 | 指标 | 基线 | 优化后 | 变化 |
+|---|---|---:|---:|---:|
+| 持续回显：256 连接 / pipeline 8 / 8s / 35B JSON（无路由），3 轮交替中位数 | msg/s | 689,791 | 701,126 | +1.6% |
+| | 服务端 CPU µs/msg | 10.564 | 10.216 | **-3.3%** |
+| | B/msg / allocs/msg | 525.61 / 2.2900 | 525.65 / 2.2926 | +0.01% / +0.12% |
+| 同规模 35B 纯文本回显（无信封可跳过），3 轮中位数 | msg/s | 631,267 | 634,023 | +0.4% |
+| | 服务端 CPU µs/msg | 11.405 | 11.203 | **-1.8%** |
+| 突发积压：4 连接 × 每条 40,000 条 64B 广播（SendAll 一次性打满 out 队列），6 轮中位数 | msg/s | 1,462,471 | 3,722,526 | **+154.5%** |
+| | 服务端 CPU µs/msg | 2.779 | 1.111 | **-60.0%** |
+| 1000 连接空载保持（GC 后） | heap/conn | 5.361~5.381 KB | 5.376~5.381 KB | 基本持平（+0.02 KB 内） |
+| | 协程/连接 | 2.00 | 2.00 | 持平 |
+
+- 稳态回显下四项优化合计降低服务端 CPU 约 **3.3%**（其中信封跳过在 JSON 场景贡献约 1.5 个百分点，其余来自队列/写协程热路径），吞吐提升约 **1.6%**；0 丢失、0 错误。
+- 突发积压场景更直接体现 writePump 循环排空的价值：服务端 CPU 降至约 40%、单轮突发吞吐提升约 2.5 倍；该场景队列存在万级积压，属于优化收益上限，不代表常规低积压回显。
+- 内存占用：`queue` 结构体由 56B 增至 64B（新增 `bytes` 字段），移除 `Conn.queuedBytes` 后 `Conn` 结构体仍为 304B（差值被原有对齐填充吸收）；实测每连接 heap/协程数与分配率均无可见变化。本次四项优化**不带来内存占用收益，也无回归**。
+
+### 19.3 复现（专项基准）
+
+```powershell
+# 优化后（当前 HEAD）：在 tests/bench 下运行
+cd tests/bench
+go test -run '^$' -bench 'BenchmarkOpt' -benchtime=3x -count=3 -timeout 20m
+
+# 基线对照（从仓库根目录执行）：用 11b68d3 建独立 worktree 并复制基准与依赖清单
+$base = Join-Path $env:TEMP 'wskit-base'
+git worktree add --detach $base 11b68d3
+Copy-Item tests\go.mod, tests\go.sum "$base\tests\"   # go.sum 被 .gitignore 忽略，需从工作区复制
+Copy-Item tests\bench\bench_opt_test.go, tests\bench\cpu_windows.go, tests\bench\cpu_unix.go "$base\tests\bench\"
+Push-Location "$base\tests\bench"
+go test -run '^$' -bench 'BenchmarkOpt' -benchtime=3x -count=3 -timeout 20m
+Pop-Location
+git worktree remove --force $base
+```

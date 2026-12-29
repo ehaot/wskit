@@ -115,7 +115,7 @@ func TestUnitEnvelopeDetection(t *testing.T) {
 func TestUnitEnvelopeEmptyRouter(t *testing.T) {
 	t.Run("raw-fallback", func(t *testing.T) {
 		rawCh := make(chan string, 5)
-		_, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
+		_, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second, HandlerConcurrency: 1}, wskit.Hooks{
 			OnMessage: func(_ *wskit.Conn, data []byte) { rawCh <- string(data) },
 		})
 		defer stop()
@@ -150,7 +150,7 @@ func TestUnitEnvelopeEmptyRouter(t *testing.T) {
 	t.Run("ignore-unrouted-when-empty", func(t *testing.T) {
 		rawCh := make(chan string, 2)
 		unroutedCh := make(chan routedHit, 1)
-		_, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second}, wskit.Hooks{
+		_, url, stop := startHub(t, wskit.Config{ReadDeadline: 10 * time.Second, HandlerConcurrency: 1}, wskit.Hooks{
 			OnMessage: func(_ *wskit.Conn, data []byte) { rawCh <- string(data) },
 			OnUnrouted: func(_ *wskit.Conn, route string, data json.RawMessage) {
 				unroutedCh <- routedHit{route: route, data: string(data)}
