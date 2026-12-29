@@ -20,6 +20,11 @@ func (r router) lookup(route string) Handler {
 	return r[route]
 }
 
+// 判断路由表是否为空
+func (r router) empty() bool {
+	return len(r) == 0
+}
+
 // RouteGroup 路由分组，注册的路由会自动加上统一前缀
 type RouteGroup struct {
 	router router

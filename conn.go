@@ -350,6 +350,14 @@ func (c *Conn) dispatch(m Message) {
 		return
 	}
 
+	// 路由表为空：所有文本帧都按原始消息处理
+	if c.hub.router.empty() {
+		if c.hub.hooks.OnMessage != nil {
+			c.hub.hooks.OnMessage(c, m.Data)
+		}
+		return
+	}
+
 	// 文本帧：先解码信封，判断是否路由格式
 	route, data, routed := decodeEnvelope(m.Data)
 	if routed {

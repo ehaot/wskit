@@ -1050,3 +1050,130 @@ wsl -u root bash -lc "OUT=/root/compare-results-head1225 STAGES='10000 50000 100
 wsl -u root bash -lc "OUT=/root/compare-results-head1225 bash /mnt/d/LYHarry/wskitnew/tests/compare/run_phase3.sh"
 wsl -u root bash -lc "OUT=/root/compare-results-head1225 SCALE_SPECS='wskit:300000 melody:300000 centrifuge:300000' SETTLE=45 bash /mnt/d/LYHarry/wskitnew/tests/compare/run_scale_light.sh"
 ```
+
+## 18. 最新代码三方复测：wskit vs melody vs centrifuge（2026-12-28，HEAD `11b68d3`）
+
+> 被测代码：wskit 当前最新 HEAD `11b68d3`（弹性单连接 worker + out/jobs 队列空闲收缩）；melody `D:\SourceCode\melody`（f26c4a5）；centrifuge `D:\SourceCode\centrifuge`（c455926）。
+> 环境与方法：WSL2 Ubuntu，20 vCPU / 15.45 GiB；Docker 真实 TCP + WebSocket，每个框架只启动 **1 个服务端容器**，客户端按规模使用 1~12 个容器（每容器独立源 IP，单容器最多 25,000 连接），统一走 `tests/compare` 回显服务端与压测客户端。`nf_conntrack_max=1048576`，常规负载全部 `missing=0 / writeErrs=0 / readErrs=0`。
+> 本轮为单机模式对比，不使用 Redis。除特别说明外均为默认配置：wskit `HandlerConcurrency=2 / HandlerQueueSize=256 / SendQueueSize=256 / HandlerQueueBytes=4MiB`，melody `MessageBufferSize=256`，centrifuge 默认。256 连接吞吐/CPU/分配为 5 轮交替中位数，1024 连接为 3 轮交替中位数，其余为独立测得。
+
+### 18.1 单连接一问一答延迟（3000 次，预热 100 次，35B JSON）
+
+| 实现 | mean | p50 | p90 | p99 | p99.9 | max |
+|---|---:|---:|---:|---:|---:|---:|
+| wskit | **66.3 µs** | **61** | **82** | **135** | **265** | 416 |
+| melody | 68.3 µs | 63 | 83 | 154 | 319 | **384** |
+| centrifuge | 77.2 µs | 69 | 108 | 177 | 277 | 604 |
+
+单位 µs，含客户端写帧 + 网络往返 + 服务端回显 + 客户端读帧。wskit 的 mean/p50/p90/p99/p99.9 均为最低，仅 max 略高于 melody。
+
+### 18.2 持续回显吞吐（pipeline=8，0 错误 0 丢失）
+
+| 连接数 / 方式 | wskit msg/s | melody msg/s | centrifuge msg/s |
+|---|---:|---:|---:|
+| 16（单轮 8s） | 312,649 | **330,659** | 305,551 |
+| 64（单轮 8s） | 405,960 | **429,516** | 403,143 |
+| 256（5 轮中位，6s） | 492,491（480,617~499,654） | **522,943**（512,775~538,852） | 514,531（501,644~537,804） |
+| 1024（3 轮中位，6s） | 567,970（553,961~568,792） | **580,584**（565,672~600,587） | 534,550（533,556~551,877） |
+| 4096（单轮 8s） | 530,363 | **549,806** | 514,486 |
+| 10,000（单轮 8s） | **492,464** | 475,285 | 480,855 |
+
+- 总体仍是 **melody 略高、wskit 与 centrifuge 同档**：256 连接 wskit 比 melody 低 5.8%、比 centrifuge 低 4.3%；1024 连接 wskit 反超 centrifuge 6.3%、比 melody 低 2.2%；4096 连接比 melody 低 3.5%、反超 centrifuge 3.1%；10,000 连接单轮略高于两者（差距在噪声区间内，三家均 0 错误）。
+- 相对 §17（固定每连接 2 worker，HEAD `9bc8fff`）：256 中位 481,826 → 492,491（+2.2%），1024 中位 521,693 → 567,970（+8.9%），吞吐不降反升。
+
+### 18.3 代码执行效率与内存分配
+
+| 连接数 | 实现 | CPU µs/msg | allocs/msg | B/msg |
+|---:|---|---:|---:|---:|
+| 256（5 轮中位） | wskit | 15.37 | 2.30 | 526.6 |
+| 256（5 轮中位） | melody | 13.80 | **2.01** | **522.6** |
+| 256（5 轮中位） | centrifuge | **13.55** | 8.42 | 577.9 |
+| 1024（3 轮中位） | wskit | 14.66 | 2.30 | 530.2 |
+| 1024（3 轮中位） | melody | **13.87** | **2.02** | **528.9** |
+| 1024（3 轮中位） | centrifuge | 15.03 | 8.42 | 573.9 |
+| 4096（单轮） | wskit | 16.58 | 2.35 | **541.6** |
+| 4096（单轮） | melody | 15.50 | **2.07** | 547.9 |
+| 4096（单轮） | centrifuge | **15.35** | 8.47 | 586.4 |
+| 10,000（单轮） | wskit | 18.57 | 2.46 | **568.7** |
+| 10,000（单轮） | melody | 19.47 | **2.18** | 597.9 |
+| 10,000（单轮） | centrifuge | **16.66** | 8.61 | 619.1 |
+
+- **CPU/msg**：1024 连接下 wskit 优于 centrifuge（14.66 vs 15.03），仍略逊于 melody；256 与 4096 连接下略高于两者约 1~2 µs；10,000 连接单轮优于 melody（18.57 vs 19.47）但高于 centrifuge。整体与 melody/centrifuge 处于同一量级，未全面超过 melody。
+- **分配**：wskit 每消息 2.30~2.46 次分配、527~569B，显著优于 centrifuge（8.42~8.61 次/574~619B）；相对 melody（2.01~2.18 次）多约 0.3 次/消息、约 4B/消息，原因是弹性 worker 在批次间隙退出后重新拉起 goroutine，这是换取空闲连接内存大幅下降的代价。
+- **慢 handler 并发**（64 连接、handler sleep 2ms、pipeline 8、8s）：wskit **50,951 msg/s**，melody 24,326，centrifuge 23,882；wskit 默认每连接最多 2 个消费槽位，为另外两者默认串行消费的 **2.09~2.13 倍**，三者均 0 错误。
+
+### 18.4 内存占用、最大连接数（GC 后）
+
+| 规模 / 指标 | wskit | melody | centrifuge |
+|---|---:|---:|---:|
+| 200k 堆/连接 | **5.35 KB** | 28.62 KB | 12.61 KB |
+| 200k 栈/连接 | **6.69 KB** | 7.95 KB | 12.03 KB |
+| 200k 协程/连接 | **2.00** | **2.00** | **2.00** |
+| 200k RSS 总量 | **3.173 GiB** | 5.775 GiB | 5.369 GiB |
+| 200k RSS/连接 | **16.64 KB** | 30.29 KB | 28.15 KB |
+| 300k 堆/连接 | **5.38 KB** | 28.63 KB | 12.63 KB |
+| 300k 栈/连接 | **8.01 KB** | **8.01 KB** | 12.04 KB |
+| 300k 协程/连接 | **2.00** | **2.00** | **2.00** |
+| 300k 实测连接数 | **300,000** | **300,000** | **300,000** |
+| 300k RSS 总量 | **5.362 GiB** | 8.902 GiB | 7.984 GiB |
+| 300k RSS/连接 | **18.74 KB** | 31.11 KB | 27.90 KB |
+
+- **最大连接数**：三种框架在平缓建连（每容器间隔 3s、`dialconc=256`、沉降 45s）下均稳定承载 **30 万长连接**，本轮全部 300,000 建连成功。本机 15.45 GiB 下仍无法实测 100 万连接：按 300k 实测 RSS 线性外推，仅服务端独占 15.45 GiB 时理论约 wskit **约 79 万**（5.362 GiB/30 万 → 100 万约 17.9 GiB）、centrifuge 约 58 万、melody 约 52 万。
+- **内存对比**：wskit 300k RSS 比 centrifuge 低 **32.8%**、比 melody 低 **39.8%**，堆/连接与协程数均最低。相对 §17：300k RSS 由 7.391 GiB 降至 5.362 GiB（**-27.5%**），堆/连接由 7.02 KB 降至 5.38 KB，空载协程由 4.00 个/连接降回 2.00 个/连接，重新夺回明显的内存密度优势。
+
+### 18.5 高并发与突发峰值容灾（默认配置，500 连接场景）
+
+| 场景 | 目标消息 | wskit | melody | centrifuge |
+|---|---:|---|---|---|
+| 500 × 32 | 16,000 | 0 丢失 | 0 丢失 | 0 丢失 |
+| 500 × 200 | 100,000 | 0 丢失 | 0 丢失 | 0 丢失 |
+| 500 × 500 | 250,000 | 丢失 **77.5%**（完成 5.58 万，4003×370，readErrs 381，writeErrs 24） | 丢失 **32.8%**（静默丢弃，0 断连） | **0 丢失** |
+| 500 × 1000 | 500,000 | 丢失 **90.0%**（完成 4.64 万，4003×434、1006×3，readErrs 469，writeErrs 85） | 丢失 **58.9%**（静默丢弃，0 断连） | **0 丢失** |
+| 10,000 × 50 | 500,000 | **0 丢失** | **0 丢失** | **0 丢失** |
+| 500 × 1000（调大队列 `-queue 1024 -sendq 1024`） | 500,000 | **0 丢失** | **0 丢失** | **0 丢失**（该参数不生效，仍为默认配置） |
+
+- 默认配置下：中等峰值 500×200 与高并发峰值 10,000×50 三者均 0 丢失；单连接千级瞬时突发时 **centrifuge 默认容灾最好（0 丢失）**，melody 静默丢弃约 33%~59%，wskit 对慢消费者主动 4003 断开（500 条连接中 370~434 条被关闭），虽不静默丢数据但牺牲连接。调大 `HandlerQueueSize/SendQueueSize` 到 1024 后三者均 0 丢失。
+- 相对 §17：wskit 默认极端突发丢失率由 87.1%/92.1% 略降至 77.5%/90.0%，定性结论不变（单连接 worker 读路径不受全局锁限速，会更快触达队列上限）；业务若存在单连接千级突发应显式调大 `HandlerQueueSize/SendQueueSize`。
+
+### 18.6 结论：最新代码能否超过 melody / centrifuge
+
+| 指标 | 结论 |
+|---|---|
+| 支持的最大连接数 | 三者均实测 30 万；wskit 单连接 RSS **18.74 KB** 最低（centrifuge 27.90 / melody 31.11 KB），同等内存理论连接上限最高（**可超过**，但 15 GiB 本机无法验证 100 万） |
+| 支持的最大并发处理 | 默认每连接 2 个消费槽位，慢 handler 吞吐 **2.09~2.13×** melody/centrifuge（**可超过**）；10,000 连接持续回显 0 错误，常规并发三家同档 |
+| 单连接执行延迟 | wskit 66.3 µs < melody 68.3 < centrifuge 77.2，mean/p50/p90/p99/p99.9 均最低（**可超过**），max 略高 |
+| 单消息 CPU 效率 | 256 连接 15.37 µs 略高于 melody 13.80 / centrifuge 13.55；1024 连接 14.66 优于 centrifuge 15.03、略逊 melody 13.87；10,000 连接 18.57 优于 melody 19.47 但高于 centrifuge 16.66（**未全面超过**） |
+| 内存占用 | 200k/300k RSS 均为最低（300k 5.362 GiB vs 7.984/8.902 GiB，低 **32.8%/39.8%**），堆与协程数最低（**显著超过**，相对 §17 优势重新扩大） |
+| 内存分配 | 2.30~2.46 allocs / 527~569B，显著优于 centrifuge（8.42~8.61 allocs / 574~619B）；相对 melody（2.01~2.18 allocs）略高约 0.3 次/消息（**超过 centrifuge，与 melody 基本持平略逊**） |
+| 吞吐量 | 256/1024 中位 492,491 / 567,970 msg/s：1024、4096 上超过 centrifuge，256 与 10,000 连接与 centrifuge 同档；相对 melody 256/1024/4096 仍低 2.2%~5.8%，10,000 单轮高 3.6%（**未稳定超过 melody，整体仍为 melody > wskit ≈ centrifuge**） |
+| 高并发/突发峰值容灾 | 500×200 与 10,000×50 三者 0 丢失；500×500/1000 默认 wskit 丢失 77.5%/90.0%（4003 断连），弱于 melody（静默丢 32.8%/58.9%）与 centrifuge（0 丢失）；调大队列 1024 后三者均 0 丢失（**默认极端突发未超过，可调优追平**） |
+
+**总体判断**：最新 HEAD（弹性单连接 worker + 队列空闲收缩）相对 §17 的固定 2 worker 版本**内存占用大幅回落、吞吐与 CPU 效率不退化、延迟进一步降低**。在当前代码下，wskit 在 **最大连接密度/内存占用、单连接并发处理、单连接延迟、建连与常规并发稳定性、内存分配（相对 centrifuge）** 上占优；在 **稳态峰值吞吐（相对 melody）、单消息 CPU 效率、极端单连接突发默认容灾** 上仍未全面超过 melody/centrifuge，整体定位仍为 **melody 吞吐略高、wskit 内存与并发能力最强、centrifuge 综合居中且默认突发缓冲最宽松**。
+
+### 18.7 复现方式
+
+```powershell
+# 1) 交叉编译最新代码服务端/客户端（tests/compare 为独立 module，replace 指向 ../../ 与本地 melody/centrifuge）
+cd tests/compare
+$env:CGO_ENABLED='0'; $env:GOOS='linux'; $env:GOARCH='amd64'
+go build -trimpath -ldflags '-s -w' -o bin/compare-server-linux ./server
+go build -trimpath -ldflags '-s -w' -o bin/compare-client-linux ./client
+Remove-Item Env:CGO_ENABLED,Env:GOOS,Env:GOARCH
+
+# 2) WSL 以 root 重建 scratch 镜像（/root/compare-build/Dockerfile 复制 compare-* 二进制）
+wsl -u root bash -lc "cp /mnt/d/LYHarry/wskitnew/tests/compare/bin/compare-server-linux /mnt/d/LYHarry/wskitnew/tests/compare/bin/compare-client-linux /root/compare-build/ && cd /root/compare-build && docker build -q -t compare-bench:latest ."
+
+# 3) 关键 sysctl（nf_conntrack 默认 262144 会在 ~25 万连接处限制新连接）
+wsl -u root bash -lc "sysctl -w net.netfilter.nf_conntrack_max=1048576 net.core.somaxconn=65535 net.ipv4.tcp_max_syn_backlog=65535 net.ipv4.ip_local_port_range='1024 65535' net.ipv4.tcp_tw_reuse=1"
+
+# 4) 各阶段（OUT 为结果目录，本轮为 /root/compare-results-head1228）
+wsl -u root bash -lc "OUT=/root/compare-results-head1228 bash /mnt/d/LYHarry/wskitnew/tests/compare/run_phase1.sh"
+wsl -u root bash -lc "OUT=/root/compare-results-head1228 bash /mnt/d/LYHarry/wskitnew/tests/compare/run_phase4.sh"
+wsl -u root bash -lc "OUT=/root/compare-results-head1228/r256b ROUNDS=5 CONNS=256 DUR=6s bash /mnt/d/LYHarry/wskitnew/tests/compare/run_repeat.sh"
+wsl -u root bash -lc "OUT=/root/compare-results-head1228/r1024 ROUNDS=3 CONNS=1024 DUR=6s bash /mnt/d/LYHarry/wskitnew/tests/compare/run_repeat.sh"
+wsl -u root bash -lc "OUT=/root/compare-results-head1228 CONNS=4096 bash /mnt/d/LYHarry/wskitnew/tests/compare/run_phase5.sh"
+wsl -u root bash -lc "OUT=/root/compare-results-head1228 CONNS=10000 bash /mnt/d/LYHarry/wskitnew/tests/compare/run_phase5.sh"
+wsl -u root bash -lc "OUT=/root/compare-results-head1228 STAGES='10000 50000 100000 200000' bash /mnt/d/LYHarry/wskitnew/tests/compare/run_phase2.sh"
+wsl -u root bash -lc "OUT=/root/compare-results-head1228 bash /mnt/d/LYHarry/wskitnew/tests/compare/run_phase3.sh"
+wsl -u root bash -lc "OUT=/root/compare-results-head1228 SCALE_SPECS='wskit:300000 melody:300000 centrifuge:300000' SETTLE=45 bash /mnt/d/LYHarry/wskitnew/tests/compare/run_scale_light.sh"
+```

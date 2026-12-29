@@ -118,7 +118,7 @@ ws.send(new Uint8Array([1, 2, 3]));
 ws.send("PING");
 ```
 
-`route` 是保留字段。带 `route` 但未注册的消息会交给 `OnUnrouted`，未设置该回调时静默丢弃。
+`route` 是保留字段。已注册路由时，带 `route` 但未命中的消息会交给 `OnUnrouted`，未设置该回调时静默丢弃。路由表为空时默认不做信封识别，所有文本帧都按原始消息交给 `OnMessage`。
 
 ### 多端与多 Tab
 

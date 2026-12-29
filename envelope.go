@@ -47,6 +47,9 @@ func decodeEnvelope(raw []byte) (route string, data json.RawMessage, routed bool
 //   - 该 key 的值必须是以双引号包裹的非空字符串
 //   - 命中第一个 route key 后立即给出结论，不再向后扫描
 func hasRoute(b []byte) bool {
+	if len(b) < 11 {
+		return false
+	}
 	i := 0
 	// 跳过前导空白
 	for i < len(b) && isJSONSpace(b[i]) {
