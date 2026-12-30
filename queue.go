@@ -138,13 +138,12 @@ func (q *queue) tryPop() (Message, bool) {
 // 按 FIFO 顺序取走队列中的全部元素并重置队列，同时清零槽位引用，空队列返回 nil
 func (q *queue) popAll() []Message {
 	q.mu.Lock()
-	defer q.mu.Unlock()
-
 	n := q.len()
 	if n <= 0 {
 		q.buf = q.buf[:0]
 		q.head = 0
 		q.bytes = 0
+		q.mu.Unlock()
 		return nil
 	}
 	out := make([]Message, n)
@@ -153,6 +152,7 @@ func (q *queue) popAll() []Message {
 	q.buf = q.buf[:0]
 	q.head = 0
 	q.bytes = 0
+	q.mu.Unlock()
 	return out
 }
 

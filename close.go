@@ -166,8 +166,11 @@ func (h *Hub) invokeClose(c *Conn, wait ...bool) {
 	if len(wait) == 0 || wait[0] {
 		c.workerWG.Wait()
 	}
-	h.invoke(c, "OnClose", h.hooks.OnClose)
-	h.wg.Done()
+	defer h.wg.Done()
+	if h.hooks.OnClose != nil {
+		defer h.recoverHook(c, "OnClose")
+		h.hooks.OnClose(c)
+	}
 }
 
 // 把 out 中未写出的消息上报给业务侧，即调用 OnSendAborted 回调

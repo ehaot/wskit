@@ -11,9 +11,9 @@ var (
 	ErrClosed = errors.New("hub is closed")
 	// ErrConnClosed 表示目标连接已关闭
 	ErrConnClosed = errors.New("connection is closed")
-	// ErrQueueFull 表示队列已满，消息未入队
+	// ErrQueueFull 表示队列已满
 	ErrQueueFull = errors.New("queue is full")
-	// ErrQueueByteLimit 表示队列中消息累计字节数超过上限，消息未入队
+	// ErrQueueByteLimit 表示队列中消息累计字节数超过上限
 	ErrQueueByteLimit = errors.New("queue byte limit exceeded")
 	// ErrInvalidMessageType 表示消息类型不是文本帧或二进制帧
 	ErrInvalidMessageType = errors.New("invalid message type")

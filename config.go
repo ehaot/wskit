@@ -27,7 +27,7 @@ type Config struct {
 
 	// 集群模式下连续多少次「续期未命中」后驱逐连接，默认 4
 	//
-	// 连接每次心跳续期时，若注册表中已不再属于本连接（被新连接顶替，或条目已过期），计为一次未命中；连续未命中达到该次数后主动关闭连接
+	// 连接每次心跳续期时，若注册表中已不再属于本连接(被新连接顶替，或条目已过期)，计为一次未命中；连续未命中达到该次数后主动关闭连接
 	RenewMismatchEvictAfter int
 }
 
@@ -124,7 +124,7 @@ type Hooks struct {
 	// OnClose 在连接关闭后回调
 	OnClose func(*Conn)
 
-	// OnMessage 在收到文本原始帧时回调
+	// OnMessage 在收到文本原始帧时回调，无路由时所有文本帧都按原始消息处理
 	//
 	// 「原始帧」指不含 route 字段的文本消息，带 route 的消息走路由表
 	OnMessage func(*Conn, []byte)
@@ -132,7 +132,7 @@ type Hooks struct {
 	// OnBinaryMessage 在收到二进制帧时回调
 	OnBinaryMessage func(*Conn, []byte)
 
-	// OnUnrouted 在消息包含 route 字段但路由未命中时回调
+	// OnUnrouted 注册路由表后，消息包含 route 字段但路由未命中时回调
 	//
 	// 若为 nil，未命中路由的消息会被直接静默丢弃
 	OnUnrouted func(*Conn, string, json.RawMessage)
@@ -285,5 +285,5 @@ func defaultTabID(r *http.Request) string {
 //
 // 默认不区分客户端类型：所有连接归为同一端，同一用户只保留一条连接
 //
-// 需要多端并存（如 web 与 app 同时在线）时由业务系统传入解析函数
+// 需要多端并存(如 web 与 app 同时在线)时由业务系统传入解析函数
 func defaultClientType(r *http.Request) string { return "" }

@@ -304,8 +304,7 @@ func (c *Conn) consumeJobs() {
 	defer c.workerWG.Done()
 
 	for {
-		m, ok := c.jobs.tryPop()
-		if ok {
+		if m, ok := c.jobs.tryPop(); ok {
 			c.dispatch(m)
 			continue
 		}
@@ -347,10 +346,7 @@ func (c *Conn) dispatch(m Message) {
 			ctx := c.hub.getContext(c, route, data)
 			defer c.hub.putContext(ctx)
 			handler(ctx)
-			return
-		}
-		// 路由未命中
-		if c.hub.hooks.OnUnrouted != nil {
+		} else if c.hub.hooks.OnUnrouted != nil { // 路由未命中
 			c.hub.hooks.OnUnrouted(c, route, data)
 		}
 		return

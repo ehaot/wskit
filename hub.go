@@ -211,15 +211,6 @@ func (h *Hub) ConnsByUserClient(userID, clientType string) []*Conn {
 // ConnsByUser 返回某用户当前的所有连接
 func (h *Hub) ConnsByUser(userID string) []*Conn { return h.pool.getByUser(userID) }
 
-// 执行回调事件
-func (h *Hub) invoke(c *Conn, name string, fn func(*Conn)) {
-	if fn == nil {
-		return
-	}
-	defer h.recoverHook(c, name)
-	fn(c)
-}
-
 // 执行 OnConnect 回调，额外携带握手请求
 func (h *Hub) invokeConnect(c *Conn, r *http.Request) {
 	fn := h.hooks.OnConnect

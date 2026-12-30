@@ -313,7 +313,6 @@ func (r *RedisRegistry) userKey(userID string) string { return r.prefix + ":user
 // 该节点上的 connID 集合
 func (r *RedisRegistry) nodeKey(nodeID string) string { return r.prefix + ":node:" + nodeID }
 
-// Lua 脚本以 go:embed 嵌入二进制
 var (
 	//go:embed scripts/register_user.lua
 	registerUserLua string
